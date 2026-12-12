@@ -15,7 +15,6 @@ import {
   AlertCircle,
   Plus,
   Trash2,
-  GraduationCap,
   Clock,
   FlaskConical,
   Search,
@@ -25,6 +24,7 @@ import {
   Layers,
   Coffee,
   Utensils,
+  SunMedium,
 } from 'lucide-react';
 import {
   BranchCode,
@@ -91,6 +91,9 @@ export default function MultiBranchTimetableDashboard() {
     MECH: { 1: 2, 2: 2, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1, 8: 1 },
     CIVIL: { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1, 8: 1 },
   });
+
+  // Compact Student Schedule Mode (eliminates empty 3rd/4th hr gaps & groups free hours into afternoon half-days)
+  const [compactStudentSchedule, setCompactStudentSchedule] = useState<boolean>(true);
 
   // Master Data State
   const [subjects, setSubjects] = useState<Subject[]>(DEFAULT_SUBJECTS);
@@ -287,6 +290,7 @@ export default function MultiBranchTimetableDashboard() {
           lectureRoomsCount: currentRooms.lecture,
           labRoomsCount: currentRooms.lab,
           sectionsPerSem: currentSectionsMap,
+          compactStudentSchedule,
           subjects,
           faculty,
         }),
@@ -308,7 +312,7 @@ export default function MultiBranchTimetableDashboard() {
     }
   };
 
-  // Multi-Sheet Excel Export (One sheet per Semester-Section including Breaks & Free Periods)
+  // Multi-Sheet Excel Export (One sheet per Semester-Section including Breaks, Half-Days & Free Periods)
   const exportTimetableToExcel = () => {
     if (!currentResult) return;
     const wb = XLSX.utils.book_new();
@@ -323,6 +327,10 @@ export default function MultiBranchTimetableDashboard() {
 
         const sheetRows = DAYS.map((day) => {
           const rowObj: Record<string, string> = { Day: day };
+          const hasAfternoonClass = secCells.some(
+            (c) => c.day === day && c.slotIndex >= 4
+          );
+
           DAILY_COLUMNS.forEach((col) => {
             if (col.type === 'SHORT_BREAK') {
               rowObj[col.label] = 'SHORT BREAK (15 Mins)';
@@ -332,9 +340,13 @@ export default function MultiBranchTimetableDashboard() {
               const cell = secCells.find(
                 (c) => c.day === day && c.slotIndex === col.slotIndex
               );
-              rowObj[col.label] = cell
-                ? `${cell.subjectCode} - ${cell.subjectName} (${cell.facultyName}) [${cell.roomName}]`
-                : 'FREE PERIOD / LIBRARY';
+              if (cell) {
+                rowObj[col.label] = `${cell.subjectCode} - ${cell.subjectName} (${cell.facultyName}) [${cell.roomName}]`;
+              } else if (col.slotIndex !== undefined && col.slotIndex >= 4 && !hasAfternoonClass) {
+                rowObj[col.label] = 'HALF-DAY OFF';
+              } else {
+                rowObj[col.label] = 'FREE PERIOD / LIBRARY';
+              }
             }
           });
           return rowObj;
@@ -766,8 +778,8 @@ export default function MultiBranchTimetableDashboard() {
 
                 <div className="mt-8 pt-6 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
                   <div className="text-xs text-slate-600">
-                    <strong>Ready to schedule?</strong> Generates timetables for all{' '}
-                    <strong>{totalActiveSections} sections</strong> with explicit Short Break, Lunch Break, and Free Period slots.
+                    <strong>Ready to schedule?</strong> Generates compact schedules for all{' '}
+                    <strong>{totalActiveSections} sections</strong> with zero 3rd-hour pre-lab gaps and clean afternoon half-days.
                   </div>
                   <button
                     onClick={handleGenerateTimetable}
@@ -876,6 +888,25 @@ export default function MultiBranchTimetableDashboard() {
                       className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-semibold"
                     />
                   </div>
+
+                  {/* Compact Half-Day Packing Toggle */}
+                  <div className="p-4 rounded-xl bg-teal-50 border border-teal-200 flex items-start justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-1.5 font-bold text-sm text-teal-950">
+                        <SunMedium className="w-4 h-4 text-teal-700" />
+                        <span>Compact Student Days & Afternoon Half-Days</span>
+                      </div>
+                      <p className="text-xs text-teal-800 mt-1">
+                        Packs student classes continuously from 9:00 AM so there is no empty 3rd/4th hour before afternoon labs, grouping free hours into clean Half-Days.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={compactStudentSchedule}
+                      onChange={(e) => setCompactStudentSchedule(e.target.checked)}
+                      className="w-5 h-5 mt-1 accent-teal-600 cursor-pointer shrink-0"
+                    />
+                  </div>
                 </div>
 
                 <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
@@ -896,15 +927,15 @@ export default function MultiBranchTimetableDashboard() {
                       </span>
                     </li>
                     <li className="flex items-start gap-2.5">
-                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                      <SunMedium className="w-5 h-5 text-teal-600 shrink-0 mt-0.5" />
                       <span>
-                        <strong>Free / Library Hours:</strong> Any unallocated teaching slot is explicitly marked as <em>Free / Library</em>.
+                        <strong>Half-Day & Pre-Lab Continuity:</strong> Eliminates isolated 3rd/4th hour gaps before afternoon labs and groups free periods at the end of the day.
                       </span>
                     </li>
                     <li className="flex items-start gap-2.5">
                       <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
                       <span>
-                        <strong>Cross-Section Clash Prevention:</strong> No faculty or room is double-booked across any section or semester.
+                        <strong>Non-Consecutive Faculty Guard:</strong> Prevents lecturers from teaching back-to-back periods across sections.
                       </span>
                     </li>
                     <li className="flex items-start gap-2.5">
@@ -1181,7 +1212,7 @@ export default function MultiBranchTimetableDashboard() {
                   </h3>
                   <p className="text-sm text-slate-500 max-w-md mx-auto">
                     Click below to solve across {totalActiveSections} sections (Semesters{' '}
-                    {activeSemesters.join(', ')}) with Short Break, Lunch Break, and Free Periods.
+                    {activeSemesters.join(', ')}) with Short Break, Lunch Break, Half-Days, and Free Periods.
                   </p>
                   <button
                     onClick={handleGenerateTimetable}
@@ -1322,7 +1353,7 @@ export default function MultiBranchTimetableDashboard() {
                     )}
                   </div>
 
-                  {/* MODE A: SECTION-WISE TIMETABLES WITH BREAKS & FREE PERIODS */}
+                  {/* MODE A: SECTION-WISE TIMETABLES WITH BREAKS, HALF-DAYS & FREE PERIODS */}
                   {timetableViewMode === 'SEMESTER' && (
                     <div className="space-y-8">
                       {renderedSemSections.map(({ semester: sem, section: sec }) => {
@@ -1350,7 +1381,7 @@ export default function MultiBranchTimetableDashboard() {
                                   {secCells.length} Teaching Hrs
                                 </span>
                                 <span className="bg-slate-800 text-slate-300 px-2.5 py-1 rounded font-semibold">
-                                  {freePeriodsCount} Free / Library Hrs
+                                  {freePeriodsCount} Free / Half-Day Hrs
                                 </span>
                               </div>
                             </div>
@@ -1387,114 +1418,139 @@ export default function MultiBranchTimetableDashboard() {
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-200">
-                                  {DAYS.map((day, dayIdx) => (
-                                    <tr key={day}>
-                                      <td className="p-3 font-bold text-slate-800 border-r border-slate-200 bg-slate-50">
-                                        {day}
-                                      </td>
+                                  {DAYS.map((day, dayIdx) => {
+                                    const isAfternoonHalfDay = !secCells.some(
+                                      (c) => c.day === day && c.slotIndex >= 4
+                                    );
 
-                                      {DAILY_COLUMNS.map((col, colIdx) => {
-                                        // Render merged vertical column for Short Break
-                                        if (col.type === 'SHORT_BREAK') {
-                                          if (dayIdx === 0) {
-                                            return (
-                                              <td
-                                                key={colIdx}
-                                                rowSpan={5}
-                                                className="border-r border-slate-200 bg-amber-50/90 text-center align-middle p-2"
-                                              >
-                                                <div className="flex flex-col items-center justify-center gap-1 text-amber-800 font-extrabold tracking-widest text-[11px]">
-                                                  <Coffee className="w-4 h-4 text-amber-600 mb-1" />
-                                                  <span>S</span>
-                                                  <span>H</span>
-                                                  <span>O</span>
-                                                  <span>R</span>
-                                                  <span>T</span>
-                                                  <span className="mt-1">B</span>
-                                                  <span>R</span>
-                                                  <span>E</span>
-                                                  <span>A</span>
-                                                  <span>K</span>
-                                                </div>
-                                              </td>
-                                            );
+                                    return (
+                                      <tr key={day}>
+                                        <td className="p-3 font-bold text-slate-800 border-r border-slate-200 bg-slate-50">
+                                          <div>{day}</div>
+                                          {isAfternoonHalfDay && (
+                                            <span className="inline-block mt-1 text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-teal-100 text-teal-800">
+                                              Half-Day
+                                            </span>
+                                          )}
+                                        </td>
+
+                                        {DAILY_COLUMNS.map((col, colIdx) => {
+                                          // Render merged vertical column for Short Break
+                                          if (col.type === 'SHORT_BREAK') {
+                                            if (dayIdx === 0) {
+                                              return (
+                                                <td
+                                                  key={colIdx}
+                                                  rowSpan={5}
+                                                  className="border-r border-slate-200 bg-amber-50/90 text-center align-middle p-2"
+                                                >
+                                                  <div className="flex flex-col items-center justify-center gap-1 text-amber-800 font-extrabold tracking-widest text-[11px]">
+                                                    <Coffee className="w-4 h-4 text-amber-600 mb-1" />
+                                                    <span>S</span>
+                                                    <span>H</span>
+                                                    <span>O</span>
+                                                    <span>R</span>
+                                                    <span>T</span>
+                                                    <span className="mt-1">B</span>
+                                                    <span>R</span>
+                                                    <span>E</span>
+                                                    <span>A</span>
+                                                    <span>K</span>
+                                                  </div>
+                                                </td>
+                                              );
+                                            }
+                                            return null;
                                           }
-                                          return null;
-                                        }
 
-                                        // Render merged vertical column for Lunch Break
-                                        if (col.type === 'LUNCH_BREAK') {
-                                          if (dayIdx === 0) {
-                                            return (
-                                              <td
-                                                key={colIdx}
-                                                rowSpan={5}
-                                                className="border-r border-slate-200 bg-orange-50/90 text-center align-middle p-2"
-                                              >
-                                                <div className="flex flex-col items-center justify-center gap-1 text-orange-800 font-extrabold tracking-widest text-[11px]">
-                                                  <Utensils className="w-4 h-4 text-orange-600 mb-1" />
-                                                  <span>L</span>
-                                                  <span>U</span>
-                                                  <span>N</span>
-                                                  <span>C</span>
-                                                  <span>H</span>
-                                                  <span className="mt-1">B</span>
-                                                  <span>R</span>
-                                                  <span>E</span>
-                                                  <span>A</span>
-                                                  <span>K</span>
-                                                </div>
-                                              </td>
-                                            );
+                                          // Render merged vertical column for Lunch Break
+                                          if (col.type === 'LUNCH_BREAK') {
+                                            if (dayIdx === 0) {
+                                              return (
+                                                <td
+                                                  key={colIdx}
+                                                  rowSpan={5}
+                                                  className="border-r border-slate-200 bg-orange-50/90 text-center align-middle p-2"
+                                                >
+                                                  <div className="flex flex-col items-center justify-center gap-1 text-orange-800 font-extrabold tracking-widest text-[11px]">
+                                                    <Utensils className="w-4 h-4 text-orange-600 mb-1" />
+                                                    <span>L</span>
+                                                    <span>U</span>
+                                                    <span>N</span>
+                                                    <span>C</span>
+                                                    <span>H</span>
+                                                    <span className="mt-1">B</span>
+                                                    <span>R</span>
+                                                    <span>E</span>
+                                                    <span>A</span>
+                                                    <span>K</span>
+                                                  </div>
+                                                </td>
+                                              );
+                                            }
+                                            return null;
                                           }
-                                          return null;
-                                        }
 
-                                        // Normal Teaching Slot
-                                        const cell = secCells.find(
-                                          (c) => c.day === day && c.slotIndex === col.slotIndex
-                                        );
+                                          // Normal Teaching Slot
+                                          const cell = secCells.find(
+                                            (c) => c.day === day && c.slotIndex === col.slotIndex
+                                          );
 
-                                        return (
-                                          <td
-                                            key={colIdx}
-                                            className={`p-2.5 border-r border-slate-200 align-top ${
-                                              cell
-                                                ? cell.isLab
-                                                  ? 'bg-purple-50/80'
-                                                  : 'bg-indigo-50/30'
-                                                : 'bg-emerald-50/30 text-center align-middle'
-                                            }`}
-                                          >
-                                            {cell ? (
-                                              <div>
-                                                <div className="flex justify-between items-center gap-1 mb-1">
-                                                  <span className="font-extrabold text-indigo-950">
-                                                    {cell.subjectCode}
-                                                  </span>
-                                                  <span className="text-[10px] font-mono bg-white border border-slate-200 px-1.5 py-0.5 rounded text-slate-700">
-                                                    {cell.roomName}
+                                          const isHalfDaySlot =
+                                            !cell &&
+                                            col.slotIndex !== undefined &&
+                                            col.slotIndex >= 4 &&
+                                            isAfternoonHalfDay;
+
+                                          return (
+                                            <td
+                                              key={colIdx}
+                                              className={`p-2.5 border-r border-slate-200 align-top ${
+                                                cell
+                                                  ? cell.isLab
+                                                    ? 'bg-purple-50/80'
+                                                    : 'bg-indigo-50/30'
+                                                  : isHalfDaySlot
+                                                  ? 'bg-teal-50/40 text-center align-middle'
+                                                  : 'bg-emerald-50/30 text-center align-middle'
+                                              }`}
+                                            >
+                                              {cell ? (
+                                                <div>
+                                                  <div className="flex justify-between items-center gap-1 mb-1">
+                                                    <span className="font-extrabold text-indigo-950">
+                                                      {cell.subjectCode}
+                                                    </span>
+                                                    <span className="text-[10px] font-mono bg-white border border-slate-200 px-1.5 py-0.5 rounded text-slate-700">
+                                                      {cell.roomName}
+                                                    </span>
+                                                  </div>
+                                                  <p className="text-[11px] font-medium text-slate-700 line-clamp-1">
+                                                    {cell.subjectName}
+                                                  </p>
+                                                  <p className="text-[10px] text-slate-500 mt-1">
+                                                    {cell.facultyName}
+                                                  </p>
+                                                </div>
+                                              ) : (
+                                                <div className="py-1.5">
+                                                  <span
+                                                    className={`inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                                                      isHalfDaySlot
+                                                        ? 'bg-teal-100 text-teal-800'
+                                                        : 'bg-emerald-100/80 text-emerald-800'
+                                                    }`}
+                                                  >
+                                                    {isHalfDaySlot ? 'Half-Day Off' : 'Free / Library'}
                                                   </span>
                                                 </div>
-                                                <p className="text-[11px] font-medium text-slate-700 line-clamp-1">
-                                                  {cell.subjectName}
-                                                </p>
-                                                <p className="text-[10px] text-slate-500 mt-1">
-                                                  {cell.facultyName}
-                                                </p>
-                                              </div>
-                                            ) : (
-                                              <div className="py-1.5">
-                                                <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100/80 text-emerald-800">
-                                                  Free / Library
-                                                </span>
-                                              </div>
-                                            )}
-                                          </td>
-                                        );
-                                      })}
-                                    </tr>
-                                  ))}
+                                              )}
+                                            </td>
+                                          );
+                                        })}
+                                      </tr>
+                                    );
+                                  })}
                                   <tr className="bg-amber-100/60">
                                     <td className="p-3 font-bold text-amber-950 border-r border-slate-200">
                                       Saturday

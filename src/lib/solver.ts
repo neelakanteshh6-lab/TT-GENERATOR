@@ -7,11 +7,8 @@ import {
 } from '@/types/timetable';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-const SLOTS_PER_DAY = 6; // 0,1 (Morning) | 2,3 (Midday) | 4,5 (Afternoon)
+const SLOTS_PER_DAY = 6; // 0,1 (Morning) | 2,3 (Midday before Lunch) | 4,5 (Afternoon after Lunch)
 const SECTION_LABELS = ['A', 'B', 'C', 'D', 'E', 'F'];
-
-// Non-adjacent slot order first (0, 2, 4) to naturally space out classes before trying (1, 3, 5)
-const SPACED_SLOT_ORDER = [0, 2, 4, 1, 3, 5];
 
 export function generateMasterTimetable(req: GenerateRequest): GenerateResponse {
   const {
@@ -20,6 +17,7 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     lectureRoomsCount,
     labRoomsCount,
     sectionsPerSem,
+    compactStudentSchedule = true,
     subjects,
     faculty,
   } = req;
@@ -154,14 +152,14 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     });
   }
 
-  // STEP 2: Schedule All Semesters & Sections Simultaneously Without Clashes
+  // STEP 2: Schedule All Semesters & Sections Simultaneously
   const facultyBusy = new Set<string>();
   const roomBusy = new Set<string>();
   const semSectionBusy = new Set<string>();
 
   const timetable: TimetableCell[] = [];
 
-  // Checks if placing a class creates consecutive (back-to-back) periods for the same faculty on that day
+  // Prevent faculty from teaching consecutive (back-to-back) periods on the same day
   const hasConsecutiveFacultyClass = (
     facId: string,
     dayIdx: number,
@@ -173,6 +171,41 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     return prevBusy || nextBusy;
   };
 
+  // Prevent internal gaps for a student section (so students don't get an empty 3rd/4th hour before an afternoon lab)
+  const createsStudentInternalGap = (
+    sem: number,
+    sec: string,
+    dayIdx: number,
+    slotIdx: number
+  ): boolean => {
+    // Slot 0 (9:00 AM) never creates a leading gap
+    if (slotIdx === 0) return false;
+
+    // Check if there is an earlier empty slot before slotIdx on the same day
+    let hasEmptyEarlierSlot = false;
+    for (let s = 0; s < slotIdx; s++) {
+      if (!semSectionBusy.has(`${dayIdx}-${s}-${sem}-${sec}`)) {
+        hasEmptyEarlierSlot = true;
+        break;
+      }
+    }
+
+    // Also check if there is already a scheduled class AFTER slotIdx (e.g., an afternoon lab at slots 4 & 5)
+    let hasLaterClass = false;
+    for (let s = slotIdx + 1; s < SLOTS_PER_DAY; s++) {
+      if (semSectionBusy.has(`${dayIdx}-${s}-${sem}-${sec}`)) {
+        hasLaterClass = true;
+        break;
+      }
+    }
+
+    // If there is a later class (like an afternoon lab), filling this earlier slot REMOVES a gap (allow it!)
+    if (hasLaterClass) return false;
+
+    // Otherwise, avoid skipping an earlier empty slot so free periods stay grouped at the end of the day (Half-Day!)
+    return hasEmptyEarlierSlot;
+  };
+
   const canPlace = (
     sem: number,
     sec: string,
@@ -180,13 +213,22 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     slotIdx: number,
     facId: string,
     roomName: string,
-    enforceNoConsecutive: boolean = true
+    enforceNoConsecutiveFaculty: boolean = true,
+    enforceCompactStudents: boolean = true
   ): boolean => {
     if (semSectionBusy.has(`${dayIdx}-${slotIdx}-${sem}-${sec}`)) return false;
     if (facultyBusy.has(`${dayIdx}-${slotIdx}-${facId}`)) return false;
     if (roomBusy.has(`${dayIdx}-${slotIdx}-${roomName}`)) return false;
 
-    if (enforceNoConsecutive && hasConsecutiveFacultyClass(facId, dayIdx, slotIdx)) {
+    if (enforceNoConsecutiveFaculty && hasConsecutiveFacultyClass(facId, dayIdx, slotIdx)) {
+      return false;
+    }
+
+    if (
+      compactStudentSchedule &&
+      enforceCompactStudents &&
+      createsStudentInternalGap(sem, sec, dayIdx, slotIdx)
+    ) {
       return false;
     }
 
@@ -220,7 +262,8 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     });
   };
 
-  // 2A: Schedule LABS first (2 continuous periods per lab, ensuring no adjacent theory class touches the lab block)
+  // 2A: Schedule LABS first (3 labs per section, 2 continuous periods)
+  // Place labs in Afternoon (4,5) or Midday (2,3) or Morning (0,1)
   const labAllocations = allocations.filter((a) => a.subject.isLab);
   const preferredLabStartSlots = [4, 2, 0];
 
@@ -228,7 +271,8 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     let placed = false;
     const sem = alloc.subject.semester;
     const sec = alloc.section;
-    const dayOrder = [0, 1, 2, 3, 4].sort(() => Math.random() - 0.5);
+    // Spread labs across Mon, Tue, Wed, Thu (leaving Friday lighter for potential half-day)
+    const dayOrder = [0, 1, 2, 3, 4];
 
     for (const dayIdx of dayOrder) {
       if (placed) break;
@@ -246,9 +290,9 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
         if (startSlot + 1 >= SLOTS_PER_DAY) continue;
 
         for (const labRoom of labRooms) {
-          // Ensure neither slot of the 2-hr lab is busy or adjacent to another class for this faculty
-          const slot1Ok = canPlace(sem, sec, dayIdx, startSlot, alloc.facultyId, labRoom, true);
-          const slot2Ok = canPlace(sem, sec, dayIdx, startSlot + 1, alloc.facultyId, labRoom, true);
+          // Do not enforce student compactness during lab placement because theory classes will backfill 0..3
+          const slot1Ok = canPlace(sem, sec, dayIdx, startSlot, alloc.facultyId, labRoom, true, false);
+          const slot2Ok = canPlace(sem, sec, dayIdx, startSlot + 1, alloc.facultyId, labRoom, true, false);
 
           if (slot1Ok && slot2Ok) {
             bookSlot(alloc, dayIdx, startSlot, labRoom);
@@ -260,14 +304,14 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
       }
     }
 
-    // Relaxed pass for Labs if strict buffer couldn't fit
+    // Relaxed pass for Labs if needed
     if (!placed) {
       for (let dayIdx = 0; dayIdx < 5 && !placed; dayIdx++) {
         for (let startSlot = 0; startSlot < SLOTS_PER_DAY - 1 && !placed; startSlot++) {
           for (const labRoom of labRooms) {
             if (
-              canPlace(sem, sec, dayIdx, startSlot, alloc.facultyId, labRoom, false) &&
-              canPlace(sem, sec, dayIdx, startSlot + 1, alloc.facultyId, labRoom, false)
+              canPlace(sem, sec, dayIdx, startSlot, alloc.facultyId, labRoom, false, false) &&
+              canPlace(sem, sec, dayIdx, startSlot + 1, alloc.facultyId, labRoom, false, false)
             ) {
               bookSlot(alloc, dayIdx, startSlot, labRoom);
               bookSlot(alloc, dayIdx, startSlot + 1, labRoom);
@@ -297,44 +341,71 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     }
   }
 
-  // 2B: Schedule THEORY Subjects with Strict Non-Consecutive Faculty Rule
+  // 2B: Schedule THEORY Subjects with Contiguous Morning-First Packing + Gap-Filling Before Afternoon Labs
   const theoryAllocations = allocations
     .filter((a) => !a.subject.isLab)
     .sort((a, b) => b.subject.credits - a.subject.credits);
+
+  // Sequential slot order (0, 1, 2, 3, 4, 5) packs classes contiguously from 9:00 AM
+  const COMPACT_SLOT_ORDER = [0, 1, 2, 3, 4, 5];
 
   for (const alloc of theoryAllocations) {
     const sem = alloc.subject.semester;
     const sec = alloc.section;
     const classesNeeded = alloc.subject.credits;
     let classesPlaced = 0;
-    const daysUsedForSubject = new Set<number>();
 
-    // Pass 1 (Strict): Max 1 class/day + NO consecutive classes for this faculty
-    for (let dayIdx = 0; dayIdx < 5 && classesPlaced < classesNeeded; dayIdx++) {
-      for (const slotIdx of SPACED_SLOT_ORDER) {
+    // Helper: Prioritize days that already have an Afternoon Lab (slots 4 & 5) so periods 0,1,2,3 are completely filled!
+    const getPrioritizedDays = (): number[] => {
+      const daysWithAfternoonLab: number[] = [];
+      const otherDays: number[] = [];
+      for (let d = 0; d < 5; d++) {
+        const hasAfternoonLab = timetable.some(
+          (c) =>
+            c.semester === sem &&
+            c.section === sec &&
+            c.day === DAYS[d] &&
+            c.isLab &&
+            c.slotIndex >= 4
+        );
+        if (hasAfternoonLab) {
+          daysWithAfternoonLab.push(d);
+        } else {
+          otherDays.push(d);
+        }
+      }
+      return [...daysWithAfternoonLab, ...otherDays];
+    };
+
+    const prioritizedDays = getPrioritizedDays();
+
+    // Pass 1 (Strict): Max 1 class/day + Non-Consecutive Faculty + Compact Student Schedule (Zero Middle Gaps)
+    for (const dayIdx of prioritizedDays) {
+      if (classesPlaced >= classesNeeded) break;
+      for (const slotIdx of COMPACT_SLOT_ORDER) {
         let roomFound: string | null = null;
         for (const room of lectureRooms) {
-          if (canPlace(sem, sec, dayIdx, slotIdx, alloc.facultyId, room, true)) {
+          if (canPlace(sem, sec, dayIdx, slotIdx, alloc.facultyId, room, true, true)) {
             roomFound = room;
             break;
           }
         }
         if (roomFound) {
           bookSlot(alloc, dayIdx, slotIdx, roomFound);
-          daysUsedForSubject.add(dayIdx);
           classesPlaced++;
           break;
         }
       }
     }
 
-    // Pass 2 (Medium): Allow 2nd class on same day if needed, STILL enforcing NO consecutive classes for faculty
+    // Pass 2: Allow 2nd theory class on same day (especially on Afternoon-Lab days to fill 3rd/4th hr), still keeping Non-Consecutive Faculty & Compact Students
     if (classesPlaced < classesNeeded) {
-      for (let dayIdx = 0; dayIdx < 5 && classesPlaced < classesNeeded; dayIdx++) {
-        for (const slotIdx of SPACED_SLOT_ORDER) {
+      for (const dayIdx of prioritizedDays) {
+        if (classesPlaced >= classesNeeded) break;
+        for (const slotIdx of COMPACT_SLOT_ORDER) {
           if (classesPlaced >= classesNeeded) break;
           for (const room of lectureRooms) {
-            if (canPlace(sem, sec, dayIdx, slotIdx, alloc.facultyId, room, true)) {
+            if (canPlace(sem, sec, dayIdx, slotIdx, alloc.facultyId, room, true, true)) {
               bookSlot(alloc, dayIdx, slotIdx, room);
               classesPlaced++;
               break;
@@ -344,13 +415,31 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
       }
     }
 
-    // Pass 3 (Fallback): Only if faculty pool is too small to avoid back-to-back slots
+    // Pass 3: Relax student compactness slightly while still strictly enforcing Non-Consecutive Faculty
     if (classesPlaced < classesNeeded) {
-      for (let dayIdx = 0; dayIdx < 5 && classesPlaced < classesNeeded; dayIdx++) {
-        for (const slotIdx of SPACED_SLOT_ORDER) {
+      for (const dayIdx of prioritizedDays) {
+        if (classesPlaced >= classesNeeded) break;
+        for (const slotIdx of COMPACT_SLOT_ORDER) {
           if (classesPlaced >= classesNeeded) break;
           for (const room of lectureRooms) {
-            if (canPlace(sem, sec, dayIdx, slotIdx, alloc.facultyId, room, false)) {
+            if (canPlace(sem, sec, dayIdx, slotIdx, alloc.facultyId, room, true, false)) {
+              bookSlot(alloc, dayIdx, slotIdx, room);
+              classesPlaced++;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // Pass 4 (Last Resort Fallback): Relax consecutive faculty rule only if faculty count is critically tight
+    if (classesPlaced < classesNeeded) {
+      for (const dayIdx of prioritizedDays) {
+        if (classesPlaced >= classesNeeded) break;
+        for (const slotIdx of COMPACT_SLOT_ORDER) {
+          if (classesPlaced >= classesNeeded) break;
+          for (const room of lectureRooms) {
+            if (canPlace(sem, sec, dayIdx, slotIdx, alloc.facultyId, room, false, false)) {
               bookSlot(alloc, dayIdx, slotIdx, room);
               classesPlaced++;
               break;
@@ -380,7 +469,7 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
 
   return {
     success: true,
-    message: `${branch} Master Timetable generated across ${semSectionList.length} sections with non-consecutive faculty spacing!`,
+    message: `${branch} Master Timetable generated across ${semSectionList.length} sections with compact half-day packing & non-consecutive faculty spacing!`,
     allocations,
     timetable,
     stats: {

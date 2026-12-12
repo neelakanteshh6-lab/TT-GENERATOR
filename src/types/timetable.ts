@@ -57,7 +57,8 @@ export interface GenerateRequest {
   cycle: CycleType;
   lectureRoomsCount: number;
   labRoomsCount: number;
-  sectionsPerSem: Record<number, number>; // e.g., { 1: 2, 3: 2, 5: 1, 7: 1 }
+  sectionsPerSem: Record<number, number>;
+  compactStudentSchedule?: boolean; // Eliminates 3rd/4th hr gaps & creates clean afternoon half-days
   subjects: Subject[];
   faculty: Faculty[];
 }
