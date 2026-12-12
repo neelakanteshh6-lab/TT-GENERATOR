@@ -22,6 +22,9 @@ import {
   Sparkles,
   ArrowRight,
   DoorOpen,
+  Layers,
+  Coffee,
+  Utensils,
 } from 'lucide-react';
 import {
   BranchCode,
@@ -40,17 +43,27 @@ import {
 type NavTab = 'DASHBOARD' | 'INFRASTRUCTURE' | 'FACULTY' | 'CURRICULUM' | 'TIMETABLE';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-const TIME_SLOTS = [
-  '09:00 - 10:00',
-  '10:00 - 11:00',
-  '11:15 - 12:15',
-  '12:15 - 01:15',
-  '02:00 - 03:00',
-  '03:00 - 04:00',
+const SECTION_LABELS = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+// Full Daily Bell Schedule including Short Break & Lunch Break
+interface ScheduleColumn {
+  type: 'CLASS' | 'SHORT_BREAK' | 'LUNCH_BREAK';
+  label: string;
+  slotIndex?: number; // Maps to 0..5 in solver
+}
+
+const DAILY_COLUMNS: ScheduleColumn[] = [
+  { type: 'CLASS', label: '09:00 - 10:00', slotIndex: 0 },
+  { type: 'CLASS', label: '10:00 - 11:00', slotIndex: 1 },
+  { type: 'SHORT_BREAK', label: '11:00 - 11:15' },
+  { type: 'CLASS', label: '11:15 - 12:15', slotIndex: 2 },
+  { type: 'CLASS', label: '12:15 - 01:15', slotIndex: 3 },
+  { type: 'LUNCH_BREAK', label: '01:15 - 02:00' },
+  { type: 'CLASS', label: '02:00 - 03:00', slotIndex: 4 },
+  { type: 'CLASS', label: '03:00 - 04:00', slotIndex: 5 },
 ];
 
 export default function MultiBranchTimetableDashboard() {
-  // Navigation & Global Selection State
   const [activeNav, setActiveNav] = useState<NavTab>('DASHBOARD');
   const [selectedBranch, setSelectedBranch] = useState<BranchCode>('CSE');
   const [cycle, setCycle] = useState<CycleType>('ODD');
@@ -59,12 +72,24 @@ export default function MultiBranchTimetableDashboard() {
   const [branchRooms, setBranchRooms] = useState<
     Record<BranchCode, { lecture: number; lab: number }>
   >({
-    CSE: { lecture: 6, lab: 4 },
-    ISE: { lecture: 5, lab: 4 },
-    ECE: { lecture: 6, lab: 4 },
-    EEE: { lecture: 5, lab: 3 },
-    MECH: { lecture: 6, lab: 4 },
-    CIVIL: { lecture: 5, lab: 3 },
+    CSE: { lecture: 8, lab: 5 },
+    ISE: { lecture: 6, lab: 4 },
+    ECE: { lecture: 8, lab: 5 },
+    EEE: { lecture: 6, lab: 4 },
+    MECH: { lecture: 8, lab: 5 },
+    CIVIL: { lecture: 6, lab: 4 },
+  });
+
+  // Number of Sections per Semester (1 to 6) per Branch
+  const [branchSections, setBranchSections] = useState<
+    Record<BranchCode, Record<number, number>>
+  >({
+    CSE: { 1: 2, 2: 2, 3: 2, 4: 2, 5: 1, 6: 1, 7: 1, 8: 1 },
+    ISE: { 1: 2, 2: 2, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1, 8: 1 },
+    ECE: { 1: 2, 2: 2, 3: 2, 4: 2, 5: 1, 6: 1, 7: 1, 8: 1 },
+    EEE: { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1, 8: 1 },
+    MECH: { 1: 2, 2: 2, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1, 8: 1 },
+    CIVIL: { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1, 8: 1 },
   });
 
   // Master Data State
@@ -81,11 +106,12 @@ export default function MultiBranchTimetableDashboard() {
   const [newCredits, setNewCredits] = useState<1 | 3 | 4>(3);
   const [newIsLab, setNewIsLab] = useState(false);
 
-  // Generation & Timetable Output State (stored per branch+cycle key)
+  // Generation & Timetable Output State
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [resultsMap, setResultsMap] = useState<Record<string, GenerateResponse>>({});
   const [timetableViewMode, setTimetableViewMode] = useState<'SEMESTER' | 'FACULTY' | 'ROOM'>('SEMESTER');
+  const [selectedSemFilter, setSelectedSemFilter] = useState<number | 'ALL'>('ALL');
   const [selectedFacultyFilter, setSelectedFacultyFilter] = useState<string>('');
   const [selectedRoomFilter, setSelectedRoomFilter] = useState<string>('');
 
@@ -96,8 +122,14 @@ export default function MultiBranchTimetableDashboard() {
 
   const currentBranchInfo = BRANCHES.find((b) => b.code === selectedBranch)!;
   const currentRooms = branchRooms[selectedBranch];
+  const currentSectionsMap = branchSections[selectedBranch];
   const resultKey = `${selectedBranch}-${cycle}`;
   const currentResult = resultsMap[resultKey] || null;
+
+  const totalActiveSections = useMemo(
+    () => activeSemesters.reduce((sum, sem) => sum + (currentSectionsMap[sem] || 1), 0),
+    [activeSemesters, currentSectionsMap]
+  );
 
   // Filtered Subjects & Faculty for Current Branch
   const branchSubjects = useMemo(
@@ -132,7 +164,7 @@ export default function MultiBranchTimetableDashboard() {
   const handleBranchSwitch = (branch: BranchCode) => {
     setSelectedBranch(branch);
     setErrorMsg(null);
-    // Auto-seed starter subjects if branch has none yet
+    setSelectedSemFilter('ALL');
     const hasSubs = subjects.some((s) => s.branch === branch);
     if (!hasSubs) {
       setSubjects((prev) => [...prev, ...generateStarterCurriculumForBranch(branch)]);
@@ -142,7 +174,19 @@ export default function MultiBranchTimetableDashboard() {
   const handleCycleSwitch = (newCycle: CycleType) => {
     setCycle(newCycle);
     setSelectedSemTab(newCycle === 'ODD' ? 1 : 2);
+    setSelectedSemFilter('ALL');
     setErrorMsg(null);
+  };
+
+  const updateSectionCount = (sem: number, count: number) => {
+    const safeCount = Math.max(1, Math.min(6, count));
+    setBranchSections((prev) => ({
+      ...prev,
+      [selectedBranch]: {
+        ...prev[selectedBranch],
+        [sem]: safeCount,
+      },
+    }));
   };
 
   const downloadBranchExcelTemplate = () => {
@@ -197,7 +241,6 @@ export default function MultiBranchTimetableDashboard() {
       }));
 
       if (parsed.length > 0) {
-        // Replace only the current branch's faculty list
         setFaculty((prev) => [
           ...prev.filter((f) => f.branch !== selectedBranch),
           ...parsed,
@@ -243,6 +286,7 @@ export default function MultiBranchTimetableDashboard() {
           cycle,
           lectureRoomsCount: currentRooms.lecture,
           labRoomsCount: currentRooms.lab,
+          sectionsPerSem: currentSectionsMap,
           subjects,
           faculty,
         }),
@@ -254,6 +298,7 @@ export default function MultiBranchTimetableDashboard() {
         setResultsMap((prev) => ({ ...prev, [resultKey]: data }));
         if (branchFaculty.length > 0) setSelectedFacultyFilter(branchFaculty[0].id);
         if (data.timetable.length > 0) setSelectedRoomFilter(data.timetable[0].roomName);
+        setSelectedSemFilter('ALL');
         setActiveNav('TIMETABLE');
       }
     } catch {
@@ -263,49 +308,80 @@ export default function MultiBranchTimetableDashboard() {
     }
   };
 
+  // Multi-Sheet Excel Export (One sheet per Semester-Section including Breaks & Free Periods)
   const exportTimetableToExcel = () => {
     if (!currentResult) return;
     const wb = XLSX.utils.book_new();
 
     activeSemesters.forEach((sem) => {
-      const semCells = currentResult.timetable.filter((c) => c.semester === sem);
-      const sheetRows = DAYS.map((day) => {
-        const rowObj: Record<string, string> = { Day: day };
-        TIME_SLOTS.forEach((slotLabel, idx) => {
-          const cell = semCells.find((c) => c.day === day && c.slotIndex === idx);
-          rowObj[slotLabel] = cell
-            ? `${cell.subjectCode} - ${cell.subjectName} (${cell.facultyName}) [${cell.roomName}]`
-            : 'FREE';
+      const secCount = currentSectionsMap[sem] || 1;
+      for (let i = 0; i < secCount; i++) {
+        const sec = SECTION_LABELS[i];
+        const secCells = currentResult.timetable.filter(
+          (c) => c.semester === sem && c.section === sec
+        );
+
+        const sheetRows = DAYS.map((day) => {
+          const rowObj: Record<string, string> = { Day: day };
+          DAILY_COLUMNS.forEach((col) => {
+            if (col.type === 'SHORT_BREAK') {
+              rowObj[col.label] = 'SHORT BREAK (15 Mins)';
+            } else if (col.type === 'LUNCH_BREAK') {
+              rowObj[col.label] = 'LUNCH BREAK (45 Mins)';
+            } else {
+              const cell = secCells.find(
+                (c) => c.day === day && c.slotIndex === col.slotIndex
+              );
+              rowObj[col.label] = cell
+                ? `${cell.subjectCode} - ${cell.subjectName} (${cell.facultyName}) [${cell.roomName}]`
+                : 'FREE PERIOD / LIBRARY';
+            }
+          });
+          return rowObj;
         });
-        return rowObj;
-      });
-      sheetRows.push({
-        Day: 'Saturday',
-        [TIME_SLOTS[0]]: 'RESERVED FOR PLACEMENTS & CLUB ACTIVITIES',
-      });
-      const ws = XLSX.utils.json_to_sheet(sheetRows);
-      XLSX.utils.book_append_sheet(wb, ws, `${selectedBranch}_Sem_${sem}`);
+
+        sheetRows.push({
+          Day: 'Saturday',
+          [DAILY_COLUMNS[0].label]: 'RESERVED FOR PLACEMENTS & CLUB ACTIVITIES',
+        });
+
+        const ws = XLSX.utils.json_to_sheet(sheetRows);
+        XLSX.utils.book_append_sheet(wb, ws, `${selectedBranch}_Sem${sem}_Sec${sec}`);
+      }
     });
 
-    XLSX.writeFile(wb, `TT_GENERATOR_${selectedBranch}_${cycle}_CYCLE.xlsx`);
+    XLSX.writeFile(wb, `TT_GENERATOR_${selectedBranch}_${cycle}_ALL_SECTIONS.xlsx`);
   };
 
-  // Curriculum Split for Selected Semester Tab
   const activeTabSubjects = branchSubjects.filter((s) => s.semester === selectedSemTab);
   const theoryList = activeTabSubjects.filter((s) => !s.isLab);
   const labList = activeTabSubjects.filter((s) => s.isLab);
 
-  // Total Weekly Hours Required across all 4 active semesters
-  const totalRequiredHours = cycleSubjects.reduce(
-    (acc, s) => acc + (s.isLab ? s.labDuration : s.credits),
-    0
-  );
+  // Total Weekly Hours Required across all active semesters and their sections
+  const totalRequiredHours = activeSemesters.reduce((acc, sem) => {
+    const semSubs = branchSubjects.filter((s) => s.semester === sem);
+    const semHrs = semSubs.reduce((sum, s) => sum + (s.isLab ? s.labDuration : s.credits), 0);
+    return acc + semHrs * (currentSectionsMap[sem] || 1);
+  }, 0);
 
-  // Unique rooms used in generated timetable
   const uniqueRoomsUsed = useMemo(() => {
     if (!currentResult) return [];
     return Array.from(new Set(currentResult.timetable.map((t) => t.roomName))).sort();
   }, [currentResult]);
+
+  // Build list of (Semester + Section) cards to render in Master Timetable View
+  const renderedSemSections = useMemo(() => {
+    const list: { semester: number; section: string }[] = [];
+    const semsToShow =
+      selectedSemFilter === 'ALL' ? activeSemesters : [selectedSemFilter];
+    for (const sem of semsToShow) {
+      const count = currentSectionsMap[sem] || 1;
+      for (let i = 0; i < count; i++) {
+        list.push({ semester: sem, section: SECTION_LABELS[i] });
+      }
+    }
+    return list;
+  }, [activeSemesters, currentSectionsMap, selectedSemFilter]);
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 text-slate-900">
@@ -320,7 +396,7 @@ export default function MultiBranchTimetableDashboard() {
               </div>
               <div>
                 <h1 className="text-xl font-extrabold tracking-tight">TT GENERATOR</h1>
-                <p className="text-[11px] text-slate-400">Multi-Branch Academic ERP</p>
+                <p className="text-[11px] text-slate-400">Multi-Branch & Multi-Section ERP</p>
               </div>
             </div>
           </div>
@@ -366,14 +442,19 @@ export default function MultiBranchTimetableDashboard() {
 
             <button
               onClick={() => setActiveNav('INFRASTRUCTURE')}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-semibold transition ${
+              className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-sm font-semibold transition ${
                 activeNav === 'INFRASTRUCTURE'
                   ? 'bg-indigo-600 text-white'
                   : 'text-slate-300 hover:bg-slate-800'
               }`}
             >
-              <Building2 className="w-4 h-4" />
-              1. Rooms & Rules
+              <span className="flex items-center gap-3">
+                <Building2 className="w-4 h-4" />
+                1. Sections & Rooms
+              </span>
+              <span className="text-xs bg-slate-800 px-2 py-0.5 rounded-full">
+                {totalActiveSections} Sec
+              </span>
             </button>
 
             <button
@@ -437,7 +518,7 @@ export default function MultiBranchTimetableDashboard() {
             className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 text-white font-bold py-3.5 px-4 rounded-xl shadow-lg transition"
           >
             <Play className="w-4 h-4 fill-current" />
-            {loading ? 'Solving...' : `Generate ${selectedBranch} TT`}
+            {loading ? 'Solving...' : `Generate ${selectedBranch} (${totalActiveSections} Sec)`}
           </button>
         </div>
       </aside>
@@ -456,7 +537,7 @@ export default function MultiBranchTimetableDashboard() {
               </h2>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Mon–Fri Academic Grid • Saturday Reserved for Placements & Club Activities
+              Mon–Fri Academic Grid • Short Break (11:00–11:15) & Lunch (01:15–02:00) • Saturday Placements & Clubs
             </p>
           </div>
 
@@ -503,15 +584,15 @@ export default function MultiBranchTimetableDashboard() {
                 <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase text-slate-400">
-                      Active Semesters
+                      Active Sections
                     </span>
-                    <GraduationCap className="w-5 h-5 text-indigo-600" />
+                    <Layers className="w-5 h-5 text-indigo-600" />
                   </div>
                   <p className="text-2xl font-extrabold text-slate-900 mt-2">
-                    Sem {activeSemesters.join(', ')}
+                    {totalActiveSections} Total Sections
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    {cycle} Semester Academic Cycle
+                    Across Semesters {activeSemesters.join(', ')}
                   </p>
                 </div>
 
@@ -541,7 +622,9 @@ export default function MultiBranchTimetableDashboard() {
                     {currentRooms.lecture} Rooms • {currentRooms.lab} Labs
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    Dedicated to {selectedBranch} Department
+                    {currentRooms.lecture >= totalActiveSections
+                      ? 'Optimal room-to-section ratio'
+                      : `Tip: ${totalActiveSections}+ rooms recommended`}
                   </p>
                 </div>
 
@@ -556,42 +639,93 @@ export default function MultiBranchTimetableDashboard() {
                     {totalRequiredHours} Hours / Wk
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    Across all 4 active semesters
+                    Includes all sections & labs
                   </p>
                 </div>
               </div>
 
-              {/* 4-Step Guided Workflow Cards */}
+              {/* Quick Section Count Adjuster right on Dashboard */}
               <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-                <h3 className="text-base font-bold text-slate-900 mb-1">
-                  Quick Setup & Generation Workflow ({selectedBranch} Department)
-                </h3>
-                <p className="text-xs text-slate-500 mb-6">
-                  Complete or verify these 3 configuration steps, then generate your clash-free 4-semester schedule.
-                </p>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      Configure Number of Sections per Semester ({selectedBranch} — {cycle} Cycle)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Set how many sections (A, B, C...) each semester has. Each section gets its own clash-free timetable.
+                    </p>
+                  </div>
+                  <span className="text-xs font-bold bg-indigo-50 text-indigo-800 px-3 py-1.5 rounded-lg">
+                    Total Timetables to Generate: {totalActiveSections}
+                  </span>
+                </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {activeSemesters.map((sem) => {
+                    const secCount = currentSectionsMap[sem] || 1;
+                    const labels = SECTION_LABELS.slice(0, secCount).join(', ');
+                    return (
+                      <div
+                        key={sem}
+                        className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col justify-between"
+                      >
+                        <div className="flex items-center justify-between mb-3">
+                          <span className="font-extrabold text-slate-900">Semester {sem}</span>
+                          <span className="text-xs font-bold bg-indigo-600 text-white px-2.5 py-0.5 rounded-full">
+                            Sec: {labels}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-xs font-medium text-slate-600">
+                            No. of Sections:
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              onClick={() => updateSectionCount(sem, secCount - 1)}
+                              className="w-7 h-7 rounded-lg bg-white border border-slate-300 font-bold text-slate-700 hover:bg-slate-100"
+                            >
+                              -
+                            </button>
+                            <span className="w-7 text-center font-extrabold text-sm">
+                              {secCount}
+                            </span>
+                            <button
+                              onClick={() => updateSectionCount(sem, secCount + 1)}
+                              className="w-7 h-7 rounded-lg bg-white border border-slate-300 font-bold text-slate-700 hover:bg-slate-100"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3-Step Workflow & Generate Bar */}
+              <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                  {/* Card 1 */}
                   <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
                     <div>
                       <span className="inline-block text-xs font-bold bg-indigo-100 text-indigo-800 px-2.5 py-1 rounded-md mb-3">
                         Step 1
                       </span>
-                      <h4 className="font-bold text-slate-900">Configure Classrooms & Labs</h4>
+                      <h4 className="font-bold text-slate-900">Sections & Room Pool</h4>
                       <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                        Currently set to <strong>{currentRooms.lecture} Lecture Halls</strong> and{' '}
-                        <strong>{currentRooms.lab} Labs</strong> for {selectedBranch}.
+                        <strong>{totalActiveSections} sections</strong> configured with{' '}
+                        <strong>{currentRooms.lecture} Lecture Rooms</strong> &{' '}
+                        <strong>{currentRooms.lab} Labs</strong>.
                       </p>
                     </div>
                     <button
                       onClick={() => setActiveNav('INFRASTRUCTURE')}
                       className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800"
                     >
-                      Edit Rooms <ArrowRight className="w-3.5 h-3.5" />
+                      Configure Rooms & Sections <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  {/* Card 2 */}
                   <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
                     <div>
                       <span className="inline-block text-xs font-bold bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-md mb-3">
@@ -610,7 +744,6 @@ export default function MultiBranchTimetableDashboard() {
                     </button>
                   </div>
 
-                  {/* Card 3 */}
                   <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
                     <div>
                       <span className="inline-block text-xs font-bold bg-purple-100 text-purple-800 px-2.5 py-1 rounded-md mb-3">
@@ -619,7 +752,7 @@ export default function MultiBranchTimetableDashboard() {
                       <h4 className="font-bold text-slate-900">4-Semester Subjects & Labs</h4>
                       <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
                         <strong>{cycleSubjects.length} total courses</strong> configured across Semesters{' '}
-                        {activeSemesters.join(', ')} (4/3/1 credits + 3 labs/sem).
+                        {activeSemesters.join(', ')}.
                       </p>
                     </div>
                     <button
@@ -631,10 +764,10 @@ export default function MultiBranchTimetableDashboard() {
                   </div>
                 </div>
 
-                {/* Big Hero Generate Action */}
                 <div className="mt-8 pt-6 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
                   <div className="text-xs text-slate-600">
-                    <strong>Ready to schedule?</strong> Engine enforces zero faculty overlap, zero room collisions, and keeps Saturday free for placements/clubs.
+                    <strong>Ready to schedule?</strong> Generates timetables for all{' '}
+                    <strong>{totalActiveSections} sections</strong> with explicit Short Break, Lunch Break, and Free Period slots.
                   </div>
                   <button
                     onClick={handleGenerateTimetable}
@@ -644,147 +777,144 @@ export default function MultiBranchTimetableDashboard() {
                     <Play className="w-5 h-5 fill-current" />
                     {loading
                       ? 'Generating...'
-                      : `Generate ${selectedBranch} (${cycle}) Timetable`}
+                      : `Generate All ${totalActiveSections} Section Timetables`}
                   </button>
-                </div>
-              </div>
-
-              {/* Semester Readiness Breakdown Table */}
-              <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-                <h3 className="text-base font-bold text-slate-900 mb-4">
-                  Active {cycle} Cycle Readiness by Semester ({selectedBranch})
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {activeSemesters.map((sem) => {
-                    const semSubs = branchSubjects.filter((s) => s.semester === sem);
-                    const tCount = semSubs.filter((s) => !s.isLab).length;
-                    const lCount = semSubs.filter((s) => s.isLab).length;
-                    const hrs = semSubs.reduce((a, b) => a + (b.isLab ? b.labDuration : b.credits), 0);
-
-                    return (
-                      <div key={sem} className="p-4 rounded-xl border border-slate-200 bg-slate-50/70">
-                        <div className="flex justify-between items-center mb-2">
-                          <span className="font-extrabold text-indigo-900">Semester {sem}</span>
-                          <span
-                            className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                              lCount === 3
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {lCount}/3 Labs
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-600">
-                          • <strong>{tCount}</strong> Theory Subjects
-                        </p>
-                        <p className="text-xs text-slate-600">
-                          • <strong>{lCount}</strong> Practical Labs (2 hrs each)
-                        </p>
-                        <p className="text-xs font-semibold text-slate-800 mt-2 pt-2 border-t border-slate-200">
-                          Total Load: {hrs} hrs / 30 slots
-                        </p>
-                      </div>
-                    );
-                  })}
                 </div>
               </div>
             </>
           )}
 
-          {/* ================= VIEW 1: INFRASTRUCTURE & RULES ================= */}
+          {/* ================= VIEW 1: SECTIONS, INFRASTRUCTURE & RULES ================= */}
           {activeNav === 'INFRASTRUCTURE' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
-                <div className="flex items-center gap-2.5 text-indigo-700 font-bold text-lg">
-                  <Building2 className="w-6 h-6" />
-                  <h3>{selectedBranch} Department Room Allocation</h3>
+            <div className="space-y-6">
+              {/* Per-Semester Section Count Manager */}
+              <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
+                <div className="flex items-center gap-2.5 text-indigo-700 font-bold text-lg mb-2">
+                  <Layers className="w-6 h-6" />
+                  <h3>Number of Sections per Semester ({selectedBranch} — {cycle} Cycle)</h3>
                 </div>
+                <p className="text-xs text-slate-500 mb-5">
+                  Customize how many sections exist in each semester (up to 6 sections: A, B, C, D, E, F).
+                </p>
 
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Available Lecture Classrooms ({selectedBranch}-LH-101 to {selectedBranch}-LH-{100 + currentRooms.lecture})
-                  </label>
-                  <input
-                    type="number"
-                    min={4}
-                    max={25}
-                    value={currentRooms.lecture}
-                    onChange={(e) =>
-                      setBranchRooms({
-                        ...branchRooms,
-                        [selectedBranch]: {
-                          ...currentRooms,
-                          lecture: Math.max(1, Number(e.target.value)),
-                        },
-                      })
-                    }
-                    className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-semibold"
-                  />
-                  <p className="text-xs text-slate-500 mt-1">
-                    Minimum 4 rooms recommended so all 4 active semesters can run theory classes simultaneously.
-                  </p>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                    Available Laboratory Rooms ({selectedBranch}-LAB-201 to {selectedBranch}-LAB-{200 + currentRooms.lab})
-                  </label>
-                  <input
-                    type="number"
-                    min={2}
-                    max={15}
-                    value={currentRooms.lab}
-                    onChange={(e) =>
-                      setBranchRooms({
-                        ...branchRooms,
-                        [selectedBranch]: {
-                          ...currentRooms,
-                          lab: Math.max(1, Number(e.target.value)),
-                        },
-                      })
-                    }
-                    className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-semibold"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {activeSemesters.map((sem) => {
+                    const count = currentSectionsMap[sem] || 1;
+                    return (
+                      <div key={sem} className="p-4 rounded-xl border border-slate-200 bg-slate-50">
+                        <label className="block text-sm font-extrabold text-slate-900 mb-1">
+                          Semester {sem}
+                        </label>
+                        <p className="text-xs text-indigo-700 font-semibold mb-3">
+                          Sections: {SECTION_LABELS.slice(0, count).join(', ')}
+                        </p>
+                        <input
+                          type="number"
+                          min={1}
+                          max={6}
+                          value={count}
+                          onChange={(e) => updateSectionCount(sem, Number(e.target.value))}
+                          className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm font-bold bg-white"
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-                <h3 className="font-bold text-lg text-slate-900">
-                  Institutional Scheduling Constraints
-                </h3>
-                <ul className="space-y-3 text-sm text-slate-700">
-                  <li className="flex items-start gap-2.5">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>Odd / Even Separation:</strong> Only 4 semesters run at once ({activeSemesters.join(', ')}).
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>Credit-to-Hour Mapping:</strong> 4-Credit = 4 classes/week, 3-Credit = 3 classes/week, 1-Credit = 1 class/week.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>3 Mandatory Labs/Semester:</strong> Scheduled as 2-hour continuous blocks in dedicated lab rooms.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>Zero Faculty Clash:</strong> No lecturer is ever assigned two classes in the same time slot across any semester.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>5-Day Academic Week:</strong> Monday to Friday classes; Saturday is strictly reserved for Placements & Club Activities.
-                    </span>
-                  </li>
-                </ul>
+              {/* Rooms & Rules */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
+                  <div className="flex items-center gap-2.5 text-indigo-700 font-bold text-lg">
+                    <Building2 className="w-6 h-6" />
+                    <h3>{selectedBranch} Department Room Pool</h3>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                      Available Lecture Classrooms ({selectedBranch}-LH-101 to {selectedBranch}-LH-{100 + currentRooms.lecture})
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={40}
+                      value={currentRooms.lecture}
+                      onChange={(e) =>
+                        setBranchRooms({
+                          ...branchRooms,
+                          [selectedBranch]: {
+                            ...currentRooms,
+                            lecture: Math.max(1, Number(e.target.value)),
+                          },
+                        })
+                      }
+                      className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-semibold"
+                    />
+                    <p className="text-xs text-slate-500 mt-1">
+                      You have <strong>{totalActiveSections} total active sections</strong>. At least {totalActiveSections} lecture rooms are recommended to prevent room bottlenecks.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+                      Available Laboratory Rooms ({selectedBranch}-LAB-201 to {selectedBranch}-LAB-{200 + currentRooms.lab})
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={25}
+                      value={currentRooms.lab}
+                      onChange={(e) =>
+                        setBranchRooms({
+                          ...branchRooms,
+                          [selectedBranch]: {
+                            ...currentRooms,
+                            lab: Math.max(1, Number(e.target.value)),
+                          },
+                        })
+                      }
+                      className="w-full border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-semibold"
+                    />
+                  </div>
+                </div>
+
+                <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+                  <h3 className="font-bold text-lg text-slate-900">
+                    Institutional Daily Bell & Scheduling Rules
+                  </h3>
+                  <ul className="space-y-3 text-sm text-slate-700">
+                    <li className="flex items-start gap-2.5">
+                      <Coffee className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Morning Short Break:</strong> 11:00 AM – 11:15 AM (Locked across all sections).
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <Utensils className="w-5 h-5 text-orange-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Afternoon Lunch Break:</strong> 01:15 PM – 02:00 PM (Locked across all sections).
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Free / Library Hours:</strong> Any unallocated teaching slot is explicitly marked as <em>Free / Library</em>.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Cross-Section Clash Prevention:</strong> No faculty or room is double-booked across any section or semester.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Saturday Reserved:</strong> Dedicated to Placements & Student Club Activities.
+                      </span>
+                    </li>
+                  </ul>
+                </div>
               </div>
             </div>
           )}
@@ -824,7 +954,6 @@ export default function MultiBranchTimetableDashboard() {
                 </div>
               </div>
 
-              {/* Search Bar */}
               <div className="relative max-w-md">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                 <input
@@ -836,7 +965,6 @@ export default function MultiBranchTimetableDashboard() {
                 />
               </div>
 
-              {/* Faculty Table */}
               <div className="overflow-x-auto border border-slate-200 rounded-xl">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-100 text-slate-700 uppercase">
@@ -872,13 +1000,6 @@ export default function MultiBranchTimetableDashboard() {
                         </td>
                       </tr>
                     ))}
-                    {filteredFacultyList.length === 0 && (
-                      <tr>
-                        <td colSpan={6} className="p-8 text-center text-slate-500">
-                          No faculty found for {selectedBranch}. Upload an Excel sheet using the button above!
-                        </td>
-                      </tr>
-                    )}
                   </tbody>
                 </table>
               </div>
@@ -898,7 +1019,6 @@ export default function MultiBranchTimetableDashboard() {
                   </p>
                 </div>
 
-                {/* 4 Semester Tabs */}
                 <div className="flex gap-2">
                   {activeSemesters.map((sem) => (
                     <button
@@ -910,13 +1030,12 @@ export default function MultiBranchTimetableDashboard() {
                           : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      Semester {sem}
+                      Semester {sem} ({currentSectionsMap[sem] || 1} Sec)
                     </button>
                   ))}
                 </div>
               </div>
 
-              {/* Add Course Form */}
               <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
                 <input
                   type="text"
@@ -959,9 +1078,7 @@ export default function MultiBranchTimetableDashboard() {
                 </button>
               </div>
 
-              {/* Split View: Theory Subjects (Left) & 3 Labs (Right) */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                {/* Theory Column (2/3 width) */}
                 <div className="lg:col-span-2 space-y-3">
                   <div className="flex items-center justify-between">
                     <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2">
@@ -977,7 +1094,7 @@ export default function MultiBranchTimetableDashboard() {
                     {theoryList.map((sub) => (
                       <div
                         key={sub.id}
-                        className="p-4 rounded-xl border border-slate-200 bg-white flex justify-between items-start shadow-xs"
+                        className="p-4 rounded-xl border border-slate-200 bg-white flex justify-between items-start"
                       >
                         <div>
                           <div className="flex items-center gap-2">
@@ -1003,7 +1120,6 @@ export default function MultiBranchTimetableDashboard() {
                   </div>
                 </div>
 
-                {/* Labs Column (1/3 width) */}
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2">
@@ -1064,8 +1180,8 @@ export default function MultiBranchTimetableDashboard() {
                     No Timetable Generated Yet for {selectedBranch} ({cycle} Cycle)
                   </h3>
                   <p className="text-sm text-slate-500 max-w-md mx-auto">
-                    Click the button below to run the constraint-satisfaction solver across Semesters{' '}
-                    {activeSemesters.join(', ')}.
+                    Click below to solve across {totalActiveSections} sections (Semesters{' '}
+                    {activeSemesters.join(', ')}) with Short Break, Lunch Break, and Free Periods.
                   </p>
                   <button
                     onClick={handleGenerateTimetable}
@@ -1086,6 +1202,9 @@ export default function MultiBranchTimetableDashboard() {
                         <h3>{currentResult.message}</h3>
                       </div>
                       <div className="flex flex-wrap gap-3 mt-2 text-xs">
+                        <span className="bg-indigo-50 text-indigo-800 px-2.5 py-1 rounded-md font-semibold">
+                          Sections Scheduled: <strong>{currentResult.stats.totalSectionsScheduled}</strong>
+                        </span>
                         <span className="bg-slate-100 px-2.5 py-1 rounded-md font-semibold">
                           Total Classes: <strong>{currentResult.stats.totalClassesScheduled}</strong>
                         </span>
@@ -1106,11 +1225,11 @@ export default function MultiBranchTimetableDashboard() {
                       className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-3 rounded-xl text-xs font-bold shadow transition shrink-0"
                     >
                       <Download className="w-4 h-4" />
-                      Download {selectedBranch} Excel (.xlsx)
+                      Download All Sections Excel (.xlsx)
                     </button>
                   </div>
 
-                  {/* View Switcher Toolbar */}
+                  {/* View Switcher & Semester Filter Toolbar */}
                   <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -1121,7 +1240,7 @@ export default function MultiBranchTimetableDashboard() {
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                         }`}
                       >
-                        4-Semester Master View
+                        Section-Wise Master View ({renderedSemSections.length})
                       </button>
                       <button
                         onClick={() => setTimetableViewMode('FACULTY')}
@@ -1144,6 +1263,35 @@ export default function MultiBranchTimetableDashboard() {
                         Classroom / Lab Occupancy View
                       </button>
                     </div>
+
+                    {/* Filter Pills for Semester */}
+                    {timetableViewMode === 'SEMESTER' && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          onClick={() => setSelectedSemFilter('ALL')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
+                            selectedSemFilter === 'ALL'
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          All Semesters
+                        </button>
+                        {activeSemesters.map((sem) => (
+                          <button
+                            key={sem}
+                            onClick={() => setSelectedSemFilter(sem)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
+                              selectedSemFilter === sem
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
+                          >
+                            Sem {sem}
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
                     {timetableViewMode === 'FACULTY' && (
                       <select
@@ -1174,28 +1322,37 @@ export default function MultiBranchTimetableDashboard() {
                     )}
                   </div>
 
-                  {/* MODE A: ALL 4 SEMESTERS VIEW */}
+                  {/* MODE A: SECTION-WISE TIMETABLES WITH BREAKS & FREE PERIODS */}
                   {timetableViewMode === 'SEMESTER' && (
                     <div className="space-y-8">
-                      {activeSemesters.map((sem) => {
-                        const semCells = currentResult.timetable.filter((c) => c.semester === sem);
+                      {renderedSemSections.map(({ semester: sem, section: sec }) => {
+                        const secCells = currentResult.timetable.filter(
+                          (c) => c.semester === sem && c.section === sec
+                        );
+                        const freePeriodsCount = 30 - secCells.length;
+
                         return (
                           <div
-                            key={sem}
+                            key={`${sem}-${sec}`}
                             className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm"
                           >
-                            <div className="bg-slate-900 text-white px-5 py-3.5 flex justify-between items-center">
+                            <div className="bg-slate-900 text-white px-5 py-3.5 flex flex-wrap justify-between items-center gap-2">
                               <div className="flex items-center gap-2.5">
                                 <span className="bg-indigo-500 text-white text-xs font-extrabold px-2.5 py-0.5 rounded">
                                   {selectedBranch}
                                 </span>
                                 <h4 className="font-bold text-sm">
-                                  Semester {sem} Official Timetable
+                                  Semester {sem} — Section {sec} Timetable
                                 </h4>
                               </div>
-                              <span className="text-xs text-slate-300">
-                                {semCells.length} Weekly Hours Scheduled
-                              </span>
+                              <div className="flex items-center gap-3 text-xs">
+                                <span className="bg-slate-800 text-emerald-300 px-2.5 py-1 rounded font-semibold">
+                                  {secCells.length} Teaching Hrs
+                                </span>
+                                <span className="bg-slate-800 text-slate-300 px-2.5 py-1 rounded font-semibold">
+                                  {freePeriodsCount} Free / Library Hrs
+                                </span>
+                              </div>
                             </div>
 
                             <div className="overflow-x-auto">
@@ -1205,35 +1362,108 @@ export default function MultiBranchTimetableDashboard() {
                                     <th className="p-3 text-left font-bold border-r border-slate-200 w-28">
                                       Day / Time
                                     </th>
-                                    {TIME_SLOTS.map((slot, i) => (
+                                    {DAILY_COLUMNS.map((col, idx) => (
                                       <th
-                                        key={i}
-                                        className="p-3 text-center font-bold border-r border-slate-200 min-w-[155px]"
+                                        key={idx}
+                                        className={`p-3 text-center font-bold border-r border-slate-200 ${
+                                          col.type === 'CLASS'
+                                            ? 'min-w-[145px]'
+                                            : 'w-24 bg-amber-100/80 text-amber-900'
+                                        }`}
                                       >
-                                        {slot}
+                                        <div>{col.label}</div>
+                                        {col.type === 'SHORT_BREAK' && (
+                                          <div className="text-[10px] font-extrabold text-amber-700 mt-0.5">
+                                            SHORT BREAK
+                                          </div>
+                                        )}
+                                        {col.type === 'LUNCH_BREAK' && (
+                                          <div className="text-[10px] font-extrabold text-orange-700 mt-0.5">
+                                            LUNCH BREAK
+                                          </div>
+                                        )}
                                       </th>
                                     ))}
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-200">
-                                  {DAYS.map((day) => (
+                                  {DAYS.map((day, dayIdx) => (
                                     <tr key={day}>
                                       <td className="p-3 font-bold text-slate-800 border-r border-slate-200 bg-slate-50">
                                         {day}
                                       </td>
-                                      {TIME_SLOTS.map((_, slotIdx) => {
-                                        const cell = semCells.find(
-                                          (c) => c.day === day && c.slotIndex === slotIdx
+
+                                      {DAILY_COLUMNS.map((col, colIdx) => {
+                                        // Render merged vertical column for Short Break
+                                        if (col.type === 'SHORT_BREAK') {
+                                          if (dayIdx === 0) {
+                                            return (
+                                              <td
+                                                key={colIdx}
+                                                rowSpan={5}
+                                                className="border-r border-slate-200 bg-amber-50/90 text-center align-middle p-2"
+                                              >
+                                                <div className="flex flex-col items-center justify-center gap-1 text-amber-800 font-extrabold tracking-widest text-[11px]">
+                                                  <Coffee className="w-4 h-4 text-amber-600 mb-1" />
+                                                  <span>S</span>
+                                                  <span>H</span>
+                                                  <span>O</span>
+                                                  <span>R</span>
+                                                  <span>T</span>
+                                                  <span className="mt-1">B</span>
+                                                  <span>R</span>
+                                                  <span>E</span>
+                                                  <span>A</span>
+                                                  <span>K</span>
+                                                </div>
+                                              </td>
+                                            );
+                                          }
+                                          return null;
+                                        }
+
+                                        // Render merged vertical column for Lunch Break
+                                        if (col.type === 'LUNCH_BREAK') {
+                                          if (dayIdx === 0) {
+                                            return (
+                                              <td
+                                                key={colIdx}
+                                                rowSpan={5}
+                                                className="border-r border-slate-200 bg-orange-50/90 text-center align-middle p-2"
+                                              >
+                                                <div className="flex flex-col items-center justify-center gap-1 text-orange-800 font-extrabold tracking-widest text-[11px]">
+                                                  <Utensils className="w-4 h-4 text-orange-600 mb-1" />
+                                                  <span>L</span>
+                                                  <span>U</span>
+                                                  <span>N</span>
+                                                  <span>C</span>
+                                                  <span>H</span>
+                                                  <span className="mt-1">B</span>
+                                                  <span>R</span>
+                                                  <span>E</span>
+                                                  <span>A</span>
+                                                  <span>K</span>
+                                                </div>
+                                              </td>
+                                            );
+                                          }
+                                          return null;
+                                        }
+
+                                        // Normal Teaching Slot
+                                        const cell = secCells.find(
+                                          (c) => c.day === day && c.slotIndex === col.slotIndex
                                         );
+
                                         return (
                                           <td
-                                            key={slotIdx}
+                                            key={colIdx}
                                             className={`p-2.5 border-r border-slate-200 align-top ${
                                               cell
                                                 ? cell.isLab
                                                   ? 'bg-purple-50/80'
                                                   : 'bg-indigo-50/30'
-                                                : 'text-center text-slate-400'
+                                                : 'bg-emerald-50/30 text-center align-middle'
                                             }`}
                                           >
                                             {cell ? (
@@ -1254,20 +1484,24 @@ export default function MultiBranchTimetableDashboard() {
                                                 </p>
                                               </div>
                                             ) : (
-                                              <span className="text-[11px]">— Free —</span>
+                                              <div className="py-1.5">
+                                                <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100/80 text-emerald-800">
+                                                  Free / Library
+                                                </span>
+                                              </div>
                                             )}
                                           </td>
                                         );
                                       })}
                                     </tr>
                                   ))}
-                                  <tr className="bg-amber-50">
-                                    <td className="p-3 font-bold text-amber-900 border-r border-slate-200">
+                                  <tr className="bg-amber-100/60">
+                                    <td className="p-3 font-bold text-amber-950 border-r border-slate-200">
                                       Saturday
                                     </td>
                                     <td
-                                      colSpan={6}
-                                      className="p-3 text-center font-bold text-amber-800 tracking-wide"
+                                      colSpan={8}
+                                      className="p-3 text-center font-bold text-amber-900 tracking-wide"
                                     >
                                       PLACEMENT TRAINING, HACKATHONS & CLUB ACTIVITIES (NO REGULAR CLASSES)
                                     </td>
@@ -1281,7 +1515,7 @@ export default function MultiBranchTimetableDashboard() {
                     </div>
                   )}
 
-                  {/* MODE B: FACULTY INDIVIDUAL SCHEDULE VIEW */}
+                  {/* MODE B: FACULTY INDIVIDUAL SCHEDULE VIEW (WITH BREAKS & FREE PERIODS) */}
                   {timetableViewMode === 'FACULTY' && (
                     <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
                       <div className="bg-indigo-950 text-white px-5 py-3.5 flex items-center gap-2">
@@ -1298,29 +1532,63 @@ export default function MultiBranchTimetableDashboard() {
                               <th className="p-3 text-left font-bold border-r border-slate-200 w-28">
                                 Day / Time
                               </th>
-                              {TIME_SLOTS.map((slot, i) => (
-                                <th key={i} className="p-3 text-center font-bold border-r border-slate-200">
-                                  {slot}
+                              {DAILY_COLUMNS.map((col, i) => (
+                                <th
+                                  key={i}
+                                  className={`p-3 text-center font-bold border-r border-slate-200 ${
+                                    col.type !== 'CLASS' ? 'bg-amber-100/80 text-amber-900' : ''
+                                  }`}
+                                >
+                                  <div>{col.label}</div>
+                                  {col.type === 'SHORT_BREAK' && (
+                                    <div className="text-[10px] text-amber-700">SHORT BREAK</div>
+                                  )}
+                                  {col.type === 'LUNCH_BREAK' && (
+                                    <div className="text-[10px] text-orange-700">LUNCH BREAK</div>
+                                  )}
                                 </th>
                               ))}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200">
-                            {DAYS.map((day) => (
+                            {DAYS.map((day, dayIdx) => (
                               <tr key={day}>
                                 <td className="p-3 font-bold text-slate-800 border-r border-slate-200 bg-slate-50">
                                   {day}
                                 </td>
-                                {TIME_SLOTS.map((_, slotIdx) => {
+                                {DAILY_COLUMNS.map((col, colIdx) => {
+                                  if (col.type === 'SHORT_BREAK') {
+                                    return dayIdx === 0 ? (
+                                      <td
+                                        key={colIdx}
+                                        rowSpan={5}
+                                        className="border-r border-slate-200 bg-amber-50 text-center font-bold text-amber-800"
+                                      >
+                                        SHORT<br />BREAK
+                                      </td>
+                                    ) : null;
+                                  }
+                                  if (col.type === 'LUNCH_BREAK') {
+                                    return dayIdx === 0 ? (
+                                      <td
+                                        key={colIdx}
+                                        rowSpan={5}
+                                        className="border-r border-slate-200 bg-orange-50 text-center font-bold text-orange-800"
+                                      >
+                                        LUNCH<br />BREAK
+                                      </td>
+                                    ) : null;
+                                  }
+
                                   const cell = currentResult.timetable.find(
                                     (c) =>
                                       c.facultyId === selectedFacultyFilter &&
                                       c.day === day &&
-                                      c.slotIndex === slotIdx
+                                      c.slotIndex === col.slotIndex
                                   );
                                   return (
                                     <td
-                                      key={slotIdx}
+                                      key={colIdx}
                                       className={`p-2.5 border-r border-slate-200 ${
                                         cell ? 'bg-emerald-50' : 'text-center text-slate-400'
                                       }`}
@@ -1328,13 +1596,15 @@ export default function MultiBranchTimetableDashboard() {
                                       {cell ? (
                                         <div>
                                           <span className="inline-block bg-emerald-700 text-white text-[10px] font-bold px-2 py-0.5 rounded mb-1">
-                                            SEM {cell.semester} • {cell.roomName}
+                                            SEM {cell.semester} (SEC {cell.section}) • {cell.roomName}
                                           </span>
                                           <p className="font-extrabold text-slate-900">{cell.subjectCode}</p>
                                           <p className="text-[11px] text-slate-600">{cell.subjectName}</p>
                                         </div>
                                       ) : (
-                                        'Free'
+                                        <span className="text-[11px] font-medium text-slate-400">
+                                          Free Period
+                                        </span>
                                       )}
                                     </td>
                                   );
@@ -1363,29 +1633,63 @@ export default function MultiBranchTimetableDashboard() {
                               <th className="p-3 text-left font-bold border-r border-slate-200 w-28">
                                 Day / Time
                               </th>
-                              {TIME_SLOTS.map((slot, i) => (
-                                <th key={i} className="p-3 text-center font-bold border-r border-slate-200">
-                                  {slot}
+                              {DAILY_COLUMNS.map((col, i) => (
+                                <th
+                                  key={i}
+                                  className={`p-3 text-center font-bold border-r border-slate-200 ${
+                                    col.type !== 'CLASS' ? 'bg-amber-100/80 text-amber-900' : ''
+                                  }`}
+                                >
+                                  <div>{col.label}</div>
+                                  {col.type === 'SHORT_BREAK' && (
+                                    <div className="text-[10px] text-amber-700">SHORT BREAK</div>
+                                  )}
+                                  {col.type === 'LUNCH_BREAK' && (
+                                    <div className="text-[10px] text-orange-700">LUNCH BREAK</div>
+                                  )}
                                 </th>
                               ))}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200">
-                            {DAYS.map((day) => (
+                            {DAYS.map((day, dayIdx) => (
                               <tr key={day}>
                                 <td className="p-3 font-bold text-slate-800 border-r border-slate-200 bg-slate-50">
                                   {day}
                                 </td>
-                                {TIME_SLOTS.map((_, slotIdx) => {
+                                {DAILY_COLUMNS.map((col, colIdx) => {
+                                  if (col.type === 'SHORT_BREAK') {
+                                    return dayIdx === 0 ? (
+                                      <td
+                                        key={colIdx}
+                                        rowSpan={5}
+                                        className="border-r border-slate-200 bg-amber-50 text-center font-bold text-amber-800"
+                                      >
+                                        SHORT<br />BREAK
+                                      </td>
+                                    ) : null;
+                                  }
+                                  if (col.type === 'LUNCH_BREAK') {
+                                    return dayIdx === 0 ? (
+                                      <td
+                                        key={colIdx}
+                                        rowSpan={5}
+                                        className="border-r border-slate-200 bg-orange-50 text-center font-bold text-orange-800"
+                                      >
+                                        LUNCH<br />BREAK
+                                      </td>
+                                    ) : null;
+                                  }
+
                                   const cell = currentResult.timetable.find(
                                     (c) =>
                                       c.roomName === selectedRoomFilter &&
                                       c.day === day &&
-                                      c.slotIndex === slotIdx
+                                      c.slotIndex === col.slotIndex
                                   );
                                   return (
                                     <td
-                                      key={slotIdx}
+                                      key={colIdx}
                                       className={`p-2.5 border-r border-slate-200 ${
                                         cell ? 'bg-blue-50' : 'text-center text-slate-400'
                                       }`}
@@ -1393,13 +1697,13 @@ export default function MultiBranchTimetableDashboard() {
                                       {cell ? (
                                         <div>
                                           <span className="inline-block bg-blue-700 text-white text-[10px] font-bold px-2 py-0.5 rounded mb-1">
-                                            SEM {cell.semester}
+                                            SEM {cell.semester} • SEC {cell.section}
                                           </span>
                                           <p className="font-extrabold text-slate-900">{cell.subjectCode}</p>
                                           <p className="text-[11px] text-slate-600">{cell.facultyName}</p>
                                         </div>
                                       ) : (
-                                        'Vacant'
+                                        <span className="text-[11px] text-slate-400">Vacant</span>
                                       )}
                                     </td>
                                   );

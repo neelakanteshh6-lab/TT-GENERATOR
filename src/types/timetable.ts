@@ -32,6 +32,7 @@ export interface Faculty {
 
 export interface Allocation {
   subject: Subject;
+  section: string; // 'A', 'B', 'C', etc.
   facultyId: string;
   facultyName: string;
   priorityMatched: 1 | 2 | 3 | 0;
@@ -40,8 +41,9 @@ export interface Allocation {
 export interface TimetableCell {
   branch: BranchCode;
   semester: number;
+  section: string; // 'A', 'B', 'C', etc.
   day: string;
-  slotIndex: number;
+  slotIndex: number; // 0 to 5 (6 teaching periods/day)
   subjectCode: string;
   subjectName: string;
   facultyId: string;
@@ -55,6 +57,7 @@ export interface GenerateRequest {
   cycle: CycleType;
   lectureRoomsCount: number;
   labRoomsCount: number;
+  sectionsPerSem: Record<number, number>; // e.g., { 1: 2, 3: 2, 5: 1, 7: 1 }
   subjects: Subject[];
   faculty: Faculty[];
 }
@@ -66,6 +69,7 @@ export interface GenerateResponse {
   timetable: TimetableCell[];
   stats: {
     totalClassesScheduled: number;
+    totalSectionsScheduled: number;
     priority1Matches: number;
     priority2Matches: number;
     priority3Matches: number;
