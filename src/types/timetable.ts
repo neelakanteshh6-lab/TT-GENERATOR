@@ -15,7 +15,7 @@ export interface Subject {
   name: string;
   semester: number; // 1,3,5,7 or 2,4,6,8
   credits: 1 | 3 | 4; // 4=4hrs, 3=3hrs, 1=1hr
-  isLab: boolean; // 3 labs per semester
+  isLab: boolean;
   labDuration: number; // 2 continuous periods for labs
 }
 
@@ -32,22 +32,28 @@ export interface Faculty {
 
 export interface Allocation {
   subject: Subject;
-  section: string; // 'A', 'B', 'C', etc.
-  facultyId: string;
+  section: string; // 'A'..'L'
+  facultyId: string; // Primary faculty
   facultyName: string;
+  coFacultyIds?: string[]; // Additional 2 faculty for labs (total 3)
+  coFacultyNames?: string[];
+  labAttender?: string; // 1 Lab Attender for labs
   priorityMatched: 1 | 2 | 3 | 0;
 }
 
 export interface TimetableCell {
   branch: BranchCode;
   semester: number;
-  section: string; // 'A', 'B', 'C', etc.
+  section: string; // 'A'..'L'
   day: string;
   slotIndex: number; // 0 to 5 (6 teaching periods/day)
   subjectCode: string;
   subjectName: string;
   facultyId: string;
   facultyName: string;
+  coFacultyIds?: string[];
+  coFacultyNames?: string[];
+  labAttender?: string;
   roomName: string;
   isLab: boolean;
 }
@@ -58,7 +64,7 @@ export interface GenerateRequest {
   lectureRoomsCount: number;
   labRoomsCount: number;
   sectionsPerSem: Record<number, number>;
-  compactStudentSchedule?: boolean; // Eliminates 3rd/4th hr gaps & creates clean afternoon half-days
+  compactStudentSchedule?: boolean;
   subjects: Subject[];
   faculty: Faculty[];
 }
