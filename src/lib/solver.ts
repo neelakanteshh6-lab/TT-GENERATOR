@@ -198,6 +198,11 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     ...(alloc.coFacultyIds || []),
   ];
 
+  const getCellFacultyIds = (cell: TimetableCell): string[] => [
+    cell.facultyId,
+    ...(cell.coFacultyIds || []),
+  ];
+
   // Prevent faculty from teaching consecutive (back-to-back) periods on the same day
   const hasConsecutiveFacultyClass = (
     facIds: string[],
@@ -212,30 +217,19 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     });
   };
 
-  // Prevent internal gaps for students (no empty 3rd/4th hr before an afternoon lab)
+  // STRICT front-loading: do not allow placing a class at slotIdx if ANY earlier slot (0..slotIdx-1) is empty
   const createsStudentInternalGap = (
     sem: number,
     sec: string,
     dayIdx: number,
     slotIdx: number
   ): boolean => {
-    if (slotIdx === 0) return false;
-    let hasEmptyEarlierSlot = false;
     for (let s = 0; s < slotIdx; s++) {
       if (!semSectionBusy.has(`${dayIdx}-${s}-${sem}-${sec}`)) {
-        hasEmptyEarlierSlot = true;
-        break;
+        return true;
       }
     }
-    let hasLaterClass = false;
-    for (let s = slotIdx + 1; s < SLOTS_PER_DAY; s++) {
-      if (semSectionBusy.has(`${dayIdx}-${s}-${sem}-${sec}`)) {
-        hasLaterClass = true;
-        break;
-      }
-    }
-    if (hasLaterClass) return false;
-    return hasEmptyEarlierSlot;
+    return false;
   };
 
   const canPlace = (
@@ -301,8 +295,7 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     });
   };
 
-  // Ordered lecture room preference: try section's Home Room first (keeps same room for 2-hr blocks / whole day),
-  // then try the least-used lecture room to balance utilization across the entire department.
+  // Ordered lecture room preference: try section's Home Room first, then least-used lecture room
   const getOrderedLectureRooms = (sem: number, sec: string): string[] => {
     const homeRoom = sectionHomeRoom[`${sem}-${sec}`];
     const others = lectureRooms
@@ -315,9 +308,9 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
   const getOrderedLabRooms = (): string[] =>
     [...labRooms].sort((a, b) => (roomWeeklyUsage[a] || 0) - (roomWeeklyUsage[b] || 0));
 
-  // 2A: Schedule LABS first (2 continuous periods, 3 faculty + 1 attender)
+  // 2A: Schedule LABS first (2 continuous periods, front-loaded into 0+1, 2+3, or 4+5)
   const labAllocations = allocations.filter((a) => a.subject.isLab);
-  const preferredLabStartSlots = [4, 2, 0];
+  const preferredLabStartSlots = compactStudentSchedule ? [0, 2, 4] : [4, 2, 0];
 
   for (const alloc of labAllocations) {
     let placed = false;
@@ -388,7 +381,7 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     }
   }
 
-  // 2B: Schedule THEORY Subjects (Home Room preference + Even Classroom Utilization + Pre-Lab Fill)
+  // 2B: Schedule THEORY Subjects (strictly front-loaded into earliest empty slots)
   const theoryAllocations = allocations
     .filter((a) => !a.subject.isLab)
     .sort((a, b) => b.subject.credits - a.subject.credits);
@@ -402,28 +395,28 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     const classesNeeded = alloc.subject.credits;
     let classesPlaced = 0;
 
+    // Prioritize days that already have classes so days fill continuously from Slot 0
     const getPrioritizedDays = (): number[] => {
-      const daysWithAfternoonLab: number[] = [];
+      const daysWithLab: number[] = [];
       const otherDays: number[] = [];
       for (let d = 0; d < 5; d++) {
-        const hasAfternoonLab = timetable.some(
+        const hasLab = timetable.some(
           (c) =>
             c.semester === sem &&
             c.section === sec &&
             c.day === DAYS[d] &&
-            c.isLab &&
-            c.slotIndex >= 4
+            c.isLab
         );
-        if (hasAfternoonLab) daysWithAfternoonLab.push(d);
+        if (hasLab) daysWithLab.push(d);
         else otherDays.push(d);
       }
-      return [...daysWithAfternoonLab, ...otherDays];
+      return [...daysWithLab, ...otherDays];
     };
 
     const prioritizedDays = getPrioritizedDays();
     const roomOrder = getOrderedLectureRooms(sem, sec);
 
-    // Pass 1 (Strict): Max 1 class/day + Non-Consecutive Faculty + Compact Students
+    // Pass 1 (Strict): Max 1 class/day + Non-Consecutive Faculty + Strict No Mid-Day Gap
     for (const dayIdx of prioritizedDays) {
       if (classesPlaced >= classesNeeded) break;
       for (const slotIdx of COMPACT_SLOT_ORDER) {
@@ -438,7 +431,7 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
       }
     }
 
-    // Pass 2: Allow 2nd class same day (keeps Non-Consecutive Faculty + Compact Students)
+    // Pass 2: Allow 2nd class same day (keeps Non-Consecutive Faculty + Strict No Mid-Day Gap)
     if (classesPlaced < classesNeeded) {
       for (const dayIdx of prioritizedDays) {
         if (classesPlaced >= classesNeeded) break;
@@ -455,14 +448,14 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
       }
     }
 
-    // Pass 3: Relax student compactness slightly, still enforcing Non-Consecutive Faculty
+    // Pass 3: Keep Strict No Mid-Day Gap, relax consecutive faculty rule if needed
     if (classesPlaced < classesNeeded) {
       for (const dayIdx of prioritizedDays) {
         if (classesPlaced >= classesNeeded) break;
         for (const slotIdx of COMPACT_SLOT_ORDER) {
           if (classesPlaced >= classesNeeded) break;
           const foundRoom = roomOrder.find((room) =>
-            canPlace(sem, sec, dayIdx, slotIdx, facIds, room, true, false)
+            canPlace(sem, sec, dayIdx, slotIdx, facIds, room, false, true)
           );
           if (foundRoom) {
             bookSlot(alloc, dayIdx, slotIdx, foundRoom);
@@ -472,7 +465,7 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
       }
     }
 
-    // Pass 4 (Fallback): Relax consecutive faculty rule if faculty pool is critically tight
+    // Pass 4 (Fallback): Relax both rules only if schedule is critically tight
     if (classesPlaced < classesNeeded) {
       for (const dayIdx of prioritizedDays) {
         if (classesPlaced >= classesNeeded) break;
@@ -507,9 +500,137 @@ export function generateMasterTimetable(req: GenerateRequest): GenerateResponse 
     }
   }
 
+  // STEP 3: Post-Scheduling Compaction Pass
+  // Eliminates any remaining mid-day free hours (e.g., 3rd/4th hr) by shifting classes left
+  // so every Free / Library hour appears strictly at the END of the day.
+  if (compactStudentSchedule) {
+    let moved = true;
+    let passes = 0;
+
+    while (moved && passes < 4) {
+      moved = false;
+      passes++;
+
+      for (const { semester: sem, section: sec } of semSectionList) {
+        for (let dayIdx = 0; dayIdx < DAYS.length; dayIdx++) {
+          const dayName = DAYS[dayIdx];
+          const dayCells = timetable
+            .filter(
+              (c) => c.semester === sem && c.section === sec && c.day === dayName
+            )
+            .sort((a, b) => a.slotIndex - b.slotIndex);
+
+          for (let i = 0; i < dayCells.length; i++) {
+            const cell = dayCells[i];
+
+            if (cell.isLab) {
+              // Handle 2-hour lab blocks as an atomic pair
+              const partner = dayCells.find(
+                (c) =>
+                  c.isLab &&
+                  c.subjectCode === cell.subjectCode &&
+                  c.slotIndex === cell.slotIndex + 1
+              );
+              if (!partner) continue;
+
+              const facIds = getCellFacultyIds(cell);
+              const candidateStarts = [0, 2, 4].filter((s) => s < cell.slotIndex);
+
+              for (const targetStart of candidateStarts) {
+                const targetEnd = targetStart + 1;
+                const slot1Free = !semSectionBusy.has(`${dayIdx}-${targetStart}-${sem}-${sec}`);
+                const slot2Free = !semSectionBusy.has(`${dayIdx}-${targetEnd}-${sem}-${sec}`);
+
+                if (!slot1Free || !slot2Free) continue;
+
+                const facFree = facIds.every(
+                  (fid) =>
+                    !facultyBusy.has(`${dayIdx}-${targetStart}-${fid}`) &&
+                    !facultyBusy.has(`${dayIdx}-${targetEnd}-${fid}`)
+                );
+                const roomFree =
+                  !roomBusy.has(`${dayIdx}-${targetStart}-${cell.roomName}`) &&
+                  !roomBusy.has(`${dayIdx}-${targetEnd}-${cell.roomName}`);
+
+                if (facFree && roomFree) {
+                  // Release old slots
+                  semSectionBusy.delete(`${dayIdx}-${cell.slotIndex}-${sem}-${sec}`);
+                  semSectionBusy.delete(`${dayIdx}-${partner.slotIndex}-${sem}-${sec}`);
+                  roomBusy.delete(`${dayIdx}-${cell.slotIndex}-${cell.roomName}`);
+                  roomBusy.delete(`${dayIdx}-${partner.slotIndex}-${partner.roomName}`);
+                  facIds.forEach((fid) => {
+                    facultyBusy.delete(`${dayIdx}-${cell.slotIndex}-${fid}`);
+                    facultyBusy.delete(`${dayIdx}-${partner.slotIndex}-${fid}`);
+                  });
+
+                  // Book earlier slots
+                  cell.slotIndex = targetStart;
+                  partner.slotIndex = targetEnd;
+                  semSectionBusy.add(`${dayIdx}-${targetStart}-${sem}-${sec}`);
+                  semSectionBusy.add(`${dayIdx}-${targetEnd}-${sem}-${sec}`);
+                  roomBusy.add(`${dayIdx}-${targetStart}-${cell.roomName}`);
+                  roomBusy.add(`${dayIdx}-${targetEnd}-${partner.roomName}`);
+                  facIds.forEach((fid) => {
+                    facultyBusy.add(`${dayIdx}-${targetStart}-${fid}`);
+                    facultyBusy.add(`${dayIdx}-${targetEnd}-${fid}`);
+                  });
+
+                  moved = true;
+                  break;
+                }
+              }
+            } else {
+              // Shift theory class to the earliest empty slot before it
+              const facIds = getCellFacultyIds(cell);
+              const roomOrder = getOrderedLectureRooms(sem, sec);
+
+              for (let targetSlot = 0; targetSlot < cell.slotIndex; targetSlot++) {
+                if (semSectionBusy.has(`${dayIdx}-${targetSlot}-${sem}-${sec}`)) continue;
+
+                const facFree = facIds.every(
+                  (fid) => !facultyBusy.has(`${dayIdx}-${targetSlot}-${fid}`)
+                );
+                if (!facFree) continue;
+
+                const availableRoom = roomOrder.find(
+                  (r) => !roomBusy.has(`${dayIdx}-${targetSlot}-${r}`)
+                );
+                if (!availableRoom) continue;
+
+                // Release old slot
+                semSectionBusy.delete(`${dayIdx}-${cell.slotIndex}-${sem}-${sec}`);
+                roomBusy.delete(`${dayIdx}-${cell.slotIndex}-${cell.roomName}`);
+                roomWeeklyUsage[cell.roomName] = Math.max(
+                  0,
+                  (roomWeeklyUsage[cell.roomName] || 1) - 1
+                );
+                facIds.forEach((fid) => {
+                  facultyBusy.delete(`${dayIdx}-${cell.slotIndex}-${fid}`);
+                });
+
+                // Book new earlier slot
+                cell.slotIndex = targetSlot;
+                cell.roomName = availableRoom;
+                semSectionBusy.add(`${dayIdx}-${targetSlot}-${sem}-${sec}`);
+                roomBusy.add(`${dayIdx}-${targetSlot}-${availableRoom}`);
+                roomWeeklyUsage[availableRoom] = (roomWeeklyUsage[availableRoom] || 0) + 1;
+                facIds.forEach((fid) => {
+                  facultyBusy.add(`${dayIdx}-${targetSlot}-${fid}`);
+                });
+
+                moved = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   return {
     success: true,
-    message: `${branch} Master Timetable generated across ${semSectionList.length} sections with balanced home rooms, 3-faculty labs (+ attender), & half-day packing!`,
+    message: `${branch} Master Timetable generated across ${semSectionList.length} sections with continuous classes (no mid-day gaps), balanced home rooms, and 3-faculty labs (+ attender)!`,
     allocations,
     timetable,
     stats: {
