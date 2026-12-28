@@ -107,11 +107,13 @@ export default function MultiBranchTimetableDashboard() {
   const [selectedSemTab, setSelectedSemTab] = useState<number>(1);
   const [facultySearch, setFacultySearch] = useState('');
 
-  // Add Subject Form (supports THEORY, LAB, or BOTH)
+  // Add Subject Form (supports THEORY, LAB, or BOTH with separate Lab code & name)
   const [newCode, setNewCode] = useState('');
   const [newName, setNewName] = useState('');
   const [newCredits, setNewCredits] = useState<1 | 3 | 4>(3);
   const [newCourseMode, setNewCourseMode] = useState<CourseMode>('THEORY');
+  const [newLabCode, setNewLabCode] = useState('');
+  const [newLabName, setNewLabName] = useState('');
 
   // Generation & Timetable Output State
   const [loading, setLoading] = useState(false);
@@ -259,9 +261,22 @@ export default function MultiBranchTimetableDashboard() {
   };
 
   const handleAddSubject = () => {
-    if (!newCode.trim() || !newName.trim()) return;
+    if (!newCode.trim() || !newName.trim()) {
+      setErrorMsg('Please enter both Subject Code and Subject Name.');
+      return;
+    }
+
+    if (newCourseMode === 'BOTH' && !newLabCode.trim()) {
+      setErrorMsg(
+        'Please enter a separate Lab Subject Code when "Both (Theory + Lab)" is selected.'
+      );
+      return;
+    }
+
     const baseCode = newCode.trim().toUpperCase();
     const baseName = newName.trim();
+    const customLabCode = newLabCode.trim().toUpperCase();
+    const customLabName = newLabName.trim() || `${baseName} Lab`;
     const timestamp = Date.now();
     const newEntries: Subject[] = [];
 
@@ -282,8 +297,8 @@ export default function MultiBranchTimetableDashboard() {
       newEntries.push({
         id: `${selectedBranch}-sub-lab-${timestamp + 1}`,
         branch: selectedBranch,
-        code: newCourseMode === 'BOTH' ? `${baseCode}L` : baseCode,
-        name: newCourseMode === 'BOTH' ? `${baseName} Lab` : baseName,
+        code: newCourseMode === 'BOTH' ? customLabCode : baseCode,
+        name: newCourseMode === 'BOTH' ? customLabName : baseName,
         semester: selectedSemTab,
         credits: 1,
         isLab: true,
@@ -294,6 +309,9 @@ export default function MultiBranchTimetableDashboard() {
     setSubjects((prev) => [...prev, ...newEntries]);
     setNewCode('');
     setNewName('');
+    setNewLabCode('');
+    setNewLabName('');
+    setErrorMsg(null);
   };
 
   const handleDeleteSubject = (id: string) => {
@@ -1089,7 +1107,7 @@ export default function MultiBranchTimetableDashboard() {
                     {selectedBranch} Curriculum — {cycle} Semesters
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Add subjects as <strong>Theory Only</strong>, <strong>Practical Lab Only</strong>, or <strong>Both (Theory + Lab)</strong>.
+                    Add subjects as <strong>Theory Only</strong>, <strong>Practical Lab Only</strong>, or <strong>Both (Theory + Lab)</strong> with a separate Lab Subject Code.
                   </p>
                 </div>
 
@@ -1110,47 +1128,86 @@ export default function MultiBranchTimetableDashboard() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                <input
-                  type="text"
-                  placeholder={`Code (e.g. 22${selectedBranch}${selectedSemTab}5)`}
-                  value={newCode}
-                  onChange={(e) => setNewCode(e.target.value)}
-                  className="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
-                />
-                <input
-                  type="text"
-                  placeholder="Subject Name"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  className="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white sm:col-span-2"
-                />
-                <select
-                  disabled={newCourseMode === 'LAB'}
-                  value={newCredits}
-                  onChange={(e) => setNewCredits(Number(e.target.value) as 1 | 3 | 4)}
-                  className="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
-                >
-                  <option value={4}>4 Credits (4 hrs/wk)</option>
-                  <option value={3}>3 Credits (3 hrs/wk)</option>
-                  <option value={1}>1 Credit (1 hr/wk)</option>
-                </select>
-                <select
-                  value={newCourseMode}
-                  onChange={(e) => setNewCourseMode(e.target.value as CourseMode)}
-                  className="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white font-semibold"
-                >
-                  <option value="THEORY">Theory Only</option>
-                  <option value="LAB">Practical Lab Only</option>
-                  <option value="BOTH">Both (Theory + Lab)</option>
-                </select>
-                <button
-                  onClick={handleAddSubject}
-                  className="flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg px-4 py-2 text-xs font-bold transition"
-                >
-                  <Plus className="w-4 h-4" />
-                  Add Course
-                </button>
+              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+                  <input
+                    type="text"
+                    placeholder={
+                      newCourseMode === 'LAB'
+                        ? `Lab Code (e.g. 22${selectedBranch}L${selectedSemTab}6)`
+                        : `Theory Code (e.g. 22${selectedBranch}${selectedSemTab}5)`
+                    }
+                    value={newCode}
+                    onChange={(e) => setNewCode(e.target.value)}
+                    className="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                  />
+                  <input
+                    type="text"
+                    placeholder={
+                      newCourseMode === 'LAB' ? 'Lab Subject Name' : 'Theory Subject Name'
+                    }
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    className="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white sm:col-span-2"
+                  />
+                  <select
+                    disabled={newCourseMode === 'LAB'}
+                    value={newCredits}
+                    onChange={(e) => setNewCredits(Number(e.target.value) as 1 | 3 | 4)}
+                    className="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+                  >
+                    <option value={4}>4 Credits (4 hrs/wk)</option>
+                    <option value={3}>3 Credits (3 hrs/wk)</option>
+                    <option value={1}>1 Credit (1 hr/wk)</option>
+                  </select>
+                  <select
+                    value={newCourseMode}
+                    onChange={(e) => {
+                      const mode = e.target.value as CourseMode;
+                      setNewCourseMode(mode);
+                      if (mode !== 'BOTH') {
+                        setNewLabCode('');
+                        setNewLabName('');
+                      }
+                    }}
+                    className="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white font-semibold"
+                  >
+                    <option value="THEORY">Theory Only</option>
+                    <option value="LAB">Practical Lab Only</option>
+                    <option value="BOTH">Both (Theory + Lab)</option>
+                  </select>
+                  <button
+                    onClick={handleAddSubject}
+                    className="flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg px-4 py-2 text-xs font-bold transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Add Course
+                  </button>
+                </div>
+
+                {/* Extra Separate Lab Code & Name Inputs when "Both (Theory + Lab)" is selected */}
+                {newCourseMode === 'BOTH' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 pt-3 border-t border-purple-200 bg-purple-50/70 -mx-4 -mb-4 px-4 pb-4 rounded-b-xl">
+                    <div className="sm:col-span-1 flex items-center gap-1.5 text-xs font-bold text-purple-900">
+                      <FlaskConical className="w-4 h-4 text-purple-600 shrink-0" />
+                      <span>Lab Details:</span>
+                    </div>
+                    <input
+                      type="text"
+                      placeholder={`Lab Code (e.g. 22${selectedBranch}L${selectedSemTab}6)`}
+                      value={newLabCode}
+                      onChange={(e) => setNewLabCode(e.target.value)}
+                      className="border border-purple-300 rounded-lg px-3 py-2 text-sm bg-white sm:col-span-2"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Lab Name (optional — defaults to Theory Name + Lab)"
+                      value={newLabName}
+                      onChange={(e) => setNewLabName(e.target.value)}
+                      className="border border-purple-300 rounded-lg px-3 py-2 text-sm bg-white sm:col-span-3"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
