@@ -2,5 +2,7 @@
   "/_global-error/page": "/_global-error",
   "/_not-found/page": "/_not-found",
   "/api/generate/route": "/api/generate",
-  "/page": "/"
+  "/login/page": "/login",
+  "/page": "/",
+  "/register/page": "/register"
 }

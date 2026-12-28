@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -28,6 +29,8 @@ import {
   Utensils,
   SunMedium,
   FileDown,
+  LogOut,
+  Save,
 } from 'lucide-react';
 import {
   BranchCode,
@@ -42,6 +45,13 @@ import {
   DEFAULT_SUBJECTS,
   generateStarterCurriculumForBranch,
 } from '@/lib/branchPresets';
+import {
+  UserAccount,
+  getCurrentUser,
+  loadUserWorkspace,
+  logoutUser,
+  saveUserWorkspace,
+} from '@/lib/userStorage';
 
 type NavTab = 'DASHBOARD' | 'INFRASTRUCTURE' | 'FACULTY' | 'CURRICULUM' | 'TIMETABLE';
 type CourseMode = 'THEORY' | 'LAB' | 'BOTH';
@@ -69,6 +79,11 @@ const DAILY_COLUMNS: ScheduleColumn[] = [
 ];
 
 export default function MultiBranchTimetableDashboard() {
+  const router = useRouter();
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
+
   const [activeNav, setActiveNav] = useState<NavTab>('DASHBOARD');
   const [selectedBranch, setSelectedBranch] = useState<BranchCode>('CSE');
   const [cycle, setCycle] = useState<CycleType>('ODD');
@@ -123,6 +138,62 @@ export default function MultiBranchTimetableDashboard() {
   const [selectedSemFilter, setSelectedSemFilter] = useState<number | 'ALL'>('ALL');
   const [selectedFacultyFilter, setSelectedFacultyFilter] = useState<string>('');
   const [selectedRoomFilter, setSelectedRoomFilter] = useState<string>('');
+
+  // Redirect to /login if not signed in & load this user's saved workspace
+  useEffect(() => {
+    const user = getCurrentUser();
+    if (!user) {
+      router.replace('/login');
+      return;
+    }
+    setCurrentUser(user);
+
+    const saved = loadUserWorkspace(user.id);
+    if (saved) {
+      setSelectedBranch(saved.selectedBranch);
+      setCycle(saved.cycle);
+      setBranchRooms(saved.branchRooms);
+      setBranchSections(saved.branchSections);
+      setCompactStudentSchedule(saved.compactStudentSchedule);
+      setSubjects(saved.subjects);
+      setFaculty(saved.faculty);
+      setResultsMap(saved.resultsMap);
+      setLastSavedTime(new Date(saved.updatedAt).toLocaleTimeString());
+    }
+    setAuthChecked(true);
+  }, [router]);
+
+  // Automatically save every change to this user's account
+  useEffect(() => {
+    if (!authChecked || !currentUser) return;
+    saveUserWorkspace(currentUser.id, {
+      selectedBranch,
+      cycle,
+      branchRooms,
+      branchSections,
+      compactStudentSchedule,
+      subjects,
+      faculty,
+      resultsMap,
+    });
+    setLastSavedTime(new Date().toLocaleTimeString());
+  }, [
+    authChecked,
+    currentUser,
+    selectedBranch,
+    cycle,
+    branchRooms,
+    branchSections,
+    compactStudentSchedule,
+    subjects,
+    faculty,
+    resultsMap,
+  ]);
+
+  const handleLogout = () => {
+    logoutUser();
+    router.replace('/login');
+  };
 
   const activeSemesters = useMemo(
     () => (cycle === 'ODD' ? [1, 3, 5, 7] : [2, 4, 6, 8]),
@@ -507,6 +578,14 @@ export default function MultiBranchTimetableDashboard() {
     return list;
   }, [activeSemesters, currentSectionsMap, selectedSemFilter]);
 
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white text-sm font-semibold">
+        Loading your saved workspace...
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 text-slate-900">
       {/* LEFT SIDEBAR NAVIGATION */}
@@ -632,6 +711,25 @@ export default function MultiBranchTimetableDashboard() {
         </div>
 
         <div className="p-4 border-t border-slate-800">
+          {currentUser && (
+            <div className="mb-3 p-3 rounded-xl bg-slate-800/80 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white truncate">{currentUser.name}</p>
+                <p className="text-[10px] text-emerald-400 flex items-center gap-1 mt-0.5">
+                  <Save className="w-3 h-3" />
+                  {lastSavedTime ? `Saved ${lastSavedTime}` : 'Auto-save on'}
+                </p>
+              </div>
+              <button
+                onClick={handleLogout}
+                title="Logout"
+                className="p-2 rounded-lg bg-slate-700 hover:bg-rose-600 text-slate-200 hover:text-white transition"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           <button
             onClick={handleGenerateTimetable}
             disabled={loading}
